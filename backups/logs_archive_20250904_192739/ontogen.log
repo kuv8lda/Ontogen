@@ -1,0 +1,201 @@
+2025-08-30 17:56:36,138 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-30 17:58:09,265 INFO ontogen: Сеанс прерван by user
+2025-08-30 17:58:09,266 INFO ontogen: Сеанс завершён. Онтоген пережил 6 learning_cycles
+2025-08-30 17:58:09,266 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-30 17:59:00,826 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-30 18:02:46,168 INFO ontogen: Сеанс прерван by user
+2025-08-30 18:02:46,168 INFO ontogen: Сеанс завершён. Онтоген пережил 10 learning_cycles
+2025-08-30 18:02:46,169 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-30 18:03:11,455 INFO torch._subclasses.fake_tensor: FakeTensor cache stats:
+2025-08-30 18:03:11,456 INFO torch._subclasses.fake_tensor:   cache_hits: 0
+2025-08-30 18:03:11,456 INFO torch._subclasses.fake_tensor:   cache_misses: 0
+2025-08-30 18:03:43,428 DEBUG urllib3.connectionpool: Starting new HTTPS connection (1): huggingface.co:443
+2025-08-30 18:03:44,146 DEBUG urllib3.connectionpool: https://huggingface.co:443 "HEAD /gpt2/resolve/main/tokenizer_config.json HTTP/1.1" 200 0
+2025-08-30 18:03:44,332 DEBUG urllib3.connectionpool: https://huggingface.co:443 "GET /api/models/gpt2/tree/main/additional_chat_templates?recursive=False&expand=False HTTP/1.1" 307 133
+2025-08-30 18:03:44,521 DEBUG urllib3.connectionpool: https://huggingface.co:443 "GET /api/models/openai-community/gpt2/tree/main/additional_chat_templates?recursive=False&expand=False HTTP/1.1" 404 64
+2025-08-30 18:03:44,813 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-30 18:03:44,897 DEBUG chromadb.config: Starting component System
+2025-08-30 18:03:44,897 DEBUG chromadb.config: Starting component Posthog
+2025-08-30 18:03:45,089 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:45,343 DEBUG ontogen: Observation length: 93 chars
+2025-08-30 18:03:45,344 DEBUG ontogen: Retrieved 3 relevant memories
+2025-08-30 18:03:45,344 DEBUG ontogen: Mem[0]: id=2dcbf4e6-b681-401b-bf18-d6d924899bbc len=93 meta={'type': 'perception', 'timestamp': '2025-08-30T18:01:29.607114', 'speaker': 'world', 'importance': '0.6'}
+2025-08-30 18:03:45,345 DEBUG ontogen: Mem[1]: id=a9ba08b0-36d8-426b-9c61-b86f1c0194d5 len=93 meta={'importance': '0.6', 'speaker': 'world', 'timestamp': '2025-08-30T18:02:21.599128', 'type': 'perception'}
+2025-08-30 18:03:45,345 DEBUG ontogen: Mem[2]: id=56a848c3-be2e-4665-91a9-4e1f73d6a79f len=93 meta={'speaker': 'world', 'type': 'perception', 'importance': '0.6', 'timestamp': '2025-08-30T18:02:45.598023'}
+2025-08-30 18:03:45,345 DEBUG ontogen: memory_context:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+--- END memory_context ---
+2025-08-30 18:03:45,346 DEBUG ontogen: Passing observation to brain (len=93):
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.
+--- END observation ---
+2025-08-30 18:03:45,346 DEBUG ontogen.brain: Prompt for model:
+---
+Прошлый опыт:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+
+Текущая ситуация:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.
+
+Твои мысли и действия:
+---
+2025-08-30 18:03:45,425 DEBUG urllib3.connectionpool: Starting new HTTPS connection (1): us.i.posthog.com:443
+2025-08-30 18:03:46,308 DEBUG ontogen.brain: full_response raw (len=429):
+Прошлый опыт:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+
+Текущая ситуация:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.
+ че,
+в»ти р тка,ь �анке �табоеуен за  » �,»,у
+-т. 
+--- END full_response ---
+2025-08-30 18:03:46,309 DEBUG ontogen.brain: prompt length tokens: 400
+2025-08-30 18:03:46,311 DEBUG ontogen.brain: cleaned response:
+Я размышляю...
+--- END cleaned response ---
+2025-08-30 18:03:46,312 DEBUG ontogen: Raw model response (after cleaning): Я размышляю...
+2025-08-30 18:03:46,354 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:46,645 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:46,870 DEBUG ontogen: Internal state after update: {'trust': 0.5, 'arousal': 0.285, 'valence': 0.5, 'focus': 'caretaker'}
+2025-08-30 18:03:47,670 DEBUG urllib3.connectionpool: https://us.i.posthog.com:443 "POST /batch/ HTTP/1.1" 200 15
+2025-08-30 18:03:48,386 DEBUG urllib3.connectionpool: https://us.i.posthog.com:443 "POST /batch/ HTTP/1.1" 200 15
+2025-08-30 18:03:55,135 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:55,385 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:55,594 DEBUG ontogen: Observation length: 131 chars
+2025-08-30 18:03:55,595 DEBUG ontogen: Retrieved 3 relevant memories
+2025-08-30 18:03:55,595 DEBUG ontogen: Mem[0]: id=3982bcb7-c833-4d17-9d99-779e61ded122 len=93 meta={'importance': '0.6', 'speaker': 'world', 'type': 'perception', 'timestamp': '2025-08-30T18:01:56.011724'}
+2025-08-30 18:03:55,595 DEBUG ontogen: Mem[1]: id=56a848c3-be2e-4665-91a9-4e1f73d6a79f len=93 meta={'timestamp': '2025-08-30T18:02:45.598023', 'type': 'perception', 'importance': '0.6', 'speaker': 'world'}
+2025-08-30 18:03:55,596 DEBUG ontogen: Mem[2]: id=acba275c-4a24-4194-8362-db3d85b889ec len=93 meta={'timestamp': '2025-08-30T18:03:46.312709', 'type': 'perception', 'speaker': 'world', 'importance': '0.6'}
+2025-08-30 18:03:55,596 DEBUG ontogen: memory_context:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+--- END memory_context ---
+2025-08-30 18:03:55,597 DEBUG ontogen: Passing observation to brain (len=131):
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.
+Воспитатель говорит: Привет, Онтоген.
+--- END observation ---
+2025-08-30 18:03:55,597 DEBUG ontogen.brain: Prompt for model:
+---
+Прошлый опыт:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+
+Текущая ситуация:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.
+Воспитатель говорит: Привет, Онтоген.
+
+Твои мысли и действия:
+---
+2025-08-30 18:03:56,542 DEBUG ontogen.brain: full_response raw (len=431):
+Прошлый опыт:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит ...
+
+Текущая ситуация:
+Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.
+,
+�р ти, р,�а ваане �,лаорин.  чееи �рыхаь �о�е�  �а
+--- END full_response ---
+2025-08-30 18:03:56,543 DEBUG ontogen.brain: prompt length tokens: 400
+2025-08-30 18:03:56,544 DEBUG ontogen.brain: cleaned response:
+Я размышляю...
+--- END cleaned response ---
+2025-08-30 18:03:56,544 DEBUG ontogen: Raw model response (after cleaning): Я размышляю...
+2025-08-30 18:03:56,571 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:56,846 DEBUG chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2: WARNING: No ONNX providers provided, defaulting to available providers: ['AzureExecutionProvider', 'CPUExecutionProvider']
+2025-08-30 18:03:57,065 DEBUG ontogen: Internal state after update: {'trust': 0.5, 'arousal': 0.36574999999999996, 'valence': 0.5, 'focus': 'caretaker'}
+2025-08-30 18:24:14,928 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-30 20:08:53,972 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-30 20:10:07,895 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-30 20:14:20,364 INFO ontogen: Сеанс прерван by user
+2025-08-30 20:14:20,364 INFO ontogen: Сеанс завершён. Онтоген пережил 7 learning_cycles
+2025-08-30 20:14:20,365 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-30 20:14:54,585 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 12:29:51,503 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 12:29:55,468 ERROR ontogen: Unexpected error in run loop
+Traceback (most recent call last):
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\core.py", line 340, in run
+    caretaker_input = input("👤 Воспитатель: ").strip()
+                      ~~~~~^^^^^^^^^^^^^^^^^^^^
+EOFError
+2025-08-31 12:29:55,471 INFO ontogen: Сеанс завершён. Онтоген пережил 2 learning_cycles
+2025-08-31 12:29:55,471 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-31 12:30:11,094 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 12:33:13,990 INFO ontogen: Сеанс прерван by user
+2025-08-31 12:33:13,990 INFO ontogen: Сеанс завершён. Онтоген пережил 5 learning_cycles
+2025-08-31 12:33:13,991 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-31 16:04:22,736 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 18:48:56,308 ERROR ontogen: Failed to initialize SaigaBrain with data/pretrained\model-00001-of-00002.safetensors, falling back to transformers Brain
+Traceback (most recent call last):
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\core.py", line 42, in __init__
+    self.brain = SaigaBrain(pretrained_path=default_pretrained)
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_backend.py", line 31, in __init__
+    self.model = Llama(model_path=self.pretrained_path, n_ctx=n_ctx, n_parts=1)
+                 ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Kirill\Desktop\Ontogen\ontogen_env\Lib\site-packages\llama_cpp\llama.py", line 374, in __init__
+    internals.LlamaModel(
+    ~~~~~~~~~~~~~~~~~~~~^
+        path_model=self.model_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        params=self.model_params,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+        verbose=self.verbose,
+        ^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "C:\Users\Kirill\Desktop\Ontogen\ontogen_env\Lib\site-packages\llama_cpp\_internals.py", line 58, in __init__
+    raise ValueError(f"Failed to load model from file: {path_model}")
+ValueError: Failed to load model from file: data/pretrained\model-00001-of-00002.safetensors
+2025-08-31 18:48:58,977 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 18:49:46,769 INFO ontogen: Сеанс прерван by user
+2025-08-31 18:49:46,769 INFO ontogen: Сеанс завершён. Онтоген пережил 3 learning_cycles
+2025-08-31 18:49:46,770 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-31 18:50:51,709 ERROR ontogen: Failed to initialize SaigaBrain with data/pretrained\model-00001-of-00002.safetensors, falling back to transformers Brain
+Traceback (most recent call last):
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\core.py", line 42, in __init__
+    self.brain = SaigaBrain(pretrained_path=default_pretrained)
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_backend.py", line 35, in __init__
+    raise RuntimeError(
+    ...<2 lines>...
+        "or install a llama_cpp build that supports safetensors. Example conversion: ")
+RuntimeError: Detected .safetensors model. llama_cpp often requires GGUF/ggml format. Please convert the safetensors model to GGUF (or use the transformers-based Brain), or install a llama_cpp build that supports safetensors. Example conversion: 
+2025-08-31 18:50:54,031 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 18:51:29,135 INFO ontogen: Сеанс прерван by user
+2025-08-31 18:51:29,135 INFO ontogen: Сеанс завершён. Онтоген пережил 4 learning_cycles
+2025-08-31 18:51:29,136 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-31 18:51:41,495 ERROR ontogen: Failed to initialize SaigaBrain with data/pretrained\model-00001-of-00002.safetensors, falling back to transformers Brain
+Traceback (most recent call last):
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\core.py", line 42, in __init__
+    self.brain = SaigaBrain(pretrained_path=default_pretrained)
+                 ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_backend.py", line 35, in __init__
+    raise RuntimeError(
+    ...<2 lines>...
+        "or install a llama_cpp build that supports safetensors. Example conversion: ")
+RuntimeError: Detected .safetensors model. llama_cpp often requires GGUF/ggml format. Please convert the safetensors model to GGUF (or use the transformers-based Brain), or install a llama_cpp build that supports safetensors. Example conversion: 
+2025-08-31 18:51:44,075 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 18:53:12,539 INFO ontogen: Сеанс прерван by user
+2025-08-31 18:53:12,540 INFO ontogen: Сеанс завершён. Онтоген пережил 2 learning_cycles
+2025-08-31 18:53:12,540 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-31 18:53:25,018 INFO ontogen: Found pretrained checkpoint data/pretrained\model-00001-of-00002.safetensors; using transformers Brain (safetensors or non-gguf format detected).
+2025-08-31 18:53:27,579 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 18:55:43,798 INFO ontogen: Сеанс прерван by user
+2025-08-31 18:55:43,798 INFO ontogen: Сеанс завершён. Онтоген пережил 8 learning_cycles
+2025-08-31 18:55:43,799 INFO ontogen: Его опыт сохранён для будущих размышлений.
+2025-08-31 18:55:54,672 INFO ontogen: Found pretrained checkpoint data/pretrained\model-00001-of-00002.safetensors; using transformers Brain (safetensors or non-gguf format detected).
+2025-08-31 18:56:09,179 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 19:27:42,043 WARNING ontogen: No pretrained model found in data/pretrained or ./pretrained_ontogen. Using default Brain.
+2025-08-31 19:27:44,613 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.
+2025-08-31 19:27:47,260 WARNING ontogen: No pretrained model found in data/pretrained or ./pretrained_ontogen. Using default Brain.
+2025-08-31 19:27:49,714 INFO chromadb.telemetry.product.posthog: Anonymized telemetry enabled. See                     https://docs.trychroma.com/telemetry for more information.

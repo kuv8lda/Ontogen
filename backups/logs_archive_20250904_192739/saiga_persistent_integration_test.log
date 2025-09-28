@@ -1,0 +1,4 @@
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:150: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T11:42:24.727030 port=5006 dry=True
+[PersistentRunner] Dry mode - skipping model load

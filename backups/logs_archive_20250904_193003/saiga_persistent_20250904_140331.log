@@ -1,0 +1,9 @@
+[PersistentRunner] Starting at 2025-09-04T14:03:31.507734+00:00 port=5672 dry=True
+[PersistentRunner] Dry mode - skipping model load
+[PersistentRunner] connection from ('127.0.0.1', 51018)
+[PersistentRunner] connection from ('127.0.0.1', 51264)
+[PersistentRunner] connection from ('127.0.0.1', 51265)
+[PersistentRunner] generate id=None prompt_len=5 gen_kwargs=[]
+[PersistentRunner] connection from ('127.0.0.1', 51474)
+[PersistentRunner] connection from ('127.0.0.1', 51475)
+[PersistentRunner] generate id=None prompt_len=5 gen_kwargs=[]

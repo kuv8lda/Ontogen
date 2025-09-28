@@ -1,0 +1,1986 @@
+from typing import Optional
+# Declare World optionally at module level for mypy; we'll try to assign it below.
+World: Optional[type] = None
+try:
+    from .environment import World as _World  # type: ignore
+    World = _World
+except Exception:
+    World = None
+from .brain import Brain  # type: ignore
+from .saiga_backend import SaigaBrain  # type: ignore
+from .memory import Memory
+try:
+    from .embedding_providers import HashEmbeddingProvider  # type: ignore
+except Exception:  # pragma: no cover
+    HashEmbeddingProvider = None  # type: ignore
+from config import DEBUG
+from config import FORCE_SAIGA, SAIGA_MODEL_PATH, LOG_BEHAVIOR_CHANGES
+from config import SEMANTIC_MIN_NOVELTY
+from .behavior import BehaviorManager
+import logging
+# Ensure early application of defensive compatibility patches (e.g., llama destructor)
+try:  # pragma: no cover
+    from . import compat_patches  # noqa: F401
+except Exception:  # pragma: no cover
+    pass
+
+logger = logging.getLogger('ontogen')
+try:
+    from .logging_bootstrap import get_logger as _get_struct_logger  # type: ignore
+    _struct_log = _get_struct_logger()
+except Exception:  # pragma: no cover
+    _struct_log = None  # type: ignore
+import os
+import traceback
+import re
+import random
+
+class OntogenSystem:
+    def __init__(self):
+        print("Инициализация системы Онтогена...")  # UX banner
+        try:
+            if _struct_log:
+                _struct_log.info('system.init')
+            else:
+                logger.info('system.init')
+        except Exception:
+            pass
+        # Экземплярный указатель на структурный логгер (для тестов можно monkeypatchить self._struct_logger)
+        try:
+            self._struct_logger = _struct_log  # type: ignore[attr-defined]
+        except Exception:
+            self._struct_logger = None
+        # Thread guard initial snapshot (Task 12)
+        try:
+            import threading as _th, config as _cfg
+            _thr_count = _th.active_count()
+            if _struct_log:
+                _struct_log.info('thread.guard.init', threads=_thr_count, soft_limit=_cfg.THREAD_SOFT_LIMIT, disable_at=_cfg.THREAD_DISABLE_BACKGROUND_AT)
+            else:
+                logger.info('thread.guard.init threads=%s soft_limit=%s disable_at=%s', _thr_count, _cfg.THREAD_SOFT_LIMIT, _cfg.THREAD_DISABLE_BACKGROUND_AT)
+        except Exception:
+            pass
+        # Lazy-create World: import on demand and tolerate absence during lightweight tests
+        if World is None:
+            try:
+                from .environment import World as _World  # type: ignore
+                self.world = _World()
+            except Exception:
+                try:
+                    logger.warning('environment.World unavailable; continuing without world instance')
+                except Exception:
+                    print('environment.World unavailable; continuing without world instance')
+                self.world = None
+        else:
+            self.world = World()
+        # Выбираем путь к предобученной модели.
+        # Сначала ищем Saiga-совместимые форматы (.gguf, .ggml) в data/pretrained.
+        default_pretrained = None
+        try:
+            if os.path.isdir('data/pretrained'):
+                for fname in os.listdir('data/pretrained'):
+                    if fname.lower().endswith('.gguf') or fname.lower().endswith('.ggml'):
+                        default_pretrained = os.path.join('data/pretrained', fname)
+                        break
+        except Exception:
+            default_pretrained = None
+
+        # Если не найден GGUF/GGML, ищем safetensors как fallback
+        if not default_pretrained:
+            candidates = []
+            try:
+                if os.path.isdir('data/pretrained'):
+                    for fname in os.listdir('data/pretrained'):
+                        if fname.lower().endswith('.safetensors'):
+                            candidates.append(os.path.join('data/pretrained', fname))
+            except Exception:
+                candidates = []
+
+            if candidates:
+                # Выбираем первый найденный safetensors (обычно model-00001-of-00002.safetensors)
+                default_pretrained = candidates[0]
+            elif os.path.isdir('./pretrained_ontogen'):
+                default_pretrained = './pretrained_ontogen'
+
+        # Попытаемся использовать SaigaBackend только если найдены совместимые форматы (.gguf, .ggml).
+        # Если обнаружены только .safetensors (обычный HF checkpoint), используем transformers-based Brain.
+        def _is_saiga_compatible(path):
+            if os.path.isdir(path):
+                for f in os.listdir(path):
+                    if f.lower().endswith('.gguf') or f.lower().endswith('.ggml'):
+                        return os.path.join(path, f)
+                return None
+            else:
+                ext = os.path.splitext(path)[1].lower()
+                if ext in ('.gguf', '.ggml'):
+                    return path
+                return None
+
+        saiga_candidate = None
+        # If config provides explicit SAIGA_MODEL_PATH, prefer it
+        if SAIGA_MODEL_PATH:
+            saiga_candidate = _is_saiga_compatible(SAIGA_MODEL_PATH)
+        elif default_pretrained:
+            saiga_candidate = _is_saiga_compatible(default_pretrained)
+
+        # If user forced Saiga, try even if saiga_candidate is None (it will raise helpful errors)
+        if saiga_candidate or FORCE_SAIGA:
+            try:
+                # allow passing None so SaigaBrain will raise a clear error if path is missing
+                self.brain = SaigaBrain(pretrained_path=saiga_candidate)
+            except Exception:
+                logger.exception('Failed to initialize SaigaBrain with %s, falling back to transformers Brain', saiga_candidate)
+                self.brain = Brain()
+        else:
+            if default_pretrained:
+                logger.info('Found pretrained checkpoint %s; using transformers Brain (safetensors or non-gguf format detected).', default_pretrained)
+            else:
+                logger.warning('No pretrained model found in data/pretrained or ./pretrained_ontogen. Using default Brain.')
+            self.brain = Brain()
+        # Подключаем EmbeddingProvider (hash) как безопасный детерминированный fallback.
+        if HashEmbeddingProvider is not None:
+            try:
+                emb_provider = HashEmbeddingProvider(size=32)
+            except Exception:
+                emb_provider = None
+        # --- Multilayer decay state initialization (fast/slow layers) ---
+        try:
+            from config import MULTILAYER_DECAY_ENABLE as _MLD
+        except Exception:
+            _MLD = False
+        # internal_state создаётся позже по мере заполнения; гарантируем наличие dict
+        if not hasattr(self, 'internal_state'):
+            self.internal_state = {}
+        if _MLD:
+            # lazy init baseline values if absent
+            for k, v in (
+                ('trust_fast', 0.5), ('trust_slow', 0.5),
+                ('valence_fast', 0.5), ('valence_slow', 0.5),
+            ):
+                self.internal_state.setdefault(k, v)
+        # Публичные агрегаты (trust/valence) будут пересчитаны в динамике.
+        else:
+            emb_provider = None
+        self.memory = Memory(embedding_provider=emb_provider)
+        self.conversation_history = []  # Теперь это просто raw-история для краткосрочного контекста
+        self.learning_cycles = 0
+
+        # Добавляем / обновляем внутреннее состояние. ВАЖНО: не перезаписывать dict, чтобы
+        # сохранить уже созданные multilayer ключи (trust_fast/slow и т.п.), если они были
+        # установлены выше при MULTILAYER_DECAY_ENABLE. Используем update вместо присваивания.
+        base_state_defaults = {
+            "trust": 0.5,  # Уровень доверия к воспитателю (0..1)
+            "arousal": 0.3,  # Уровень возбуждения/активации (0..1)
+            "valence": 0.5,  # Эмоциональная окраска (0 - негатив, 1 - позитив)
+            "focus": "caretaker",  # Фокус внимания (caretaker, self, environment)
+            "curiosity": 0.5,  # Склонность к исследованию
+            "mood": 0.5,  # долгосрочная база настроения
+        }
+        self.internal_state.update({k: v for k, v in base_state_defaults.items() if k not in self.internal_state})
+
+        # Dynamics tunables: a dict of numeric multipliers and divisors used by the dynamics coupling block.
+        # Can be overridden in tests or by external scripts to run parameter sweeps.
+        # Example keys: surprise_divisor, surprise_arousal_gain, novelty_curiosity_gain,
+        # valence_curiosity_gain, trust_surprise_penalty, valence_negative_sent_penalty
+        self.dynamics_params = {
+            'surprise_divisor': 20.0,
+            'surprise_arousal_gain': 0.15,
+            'novelty_curiosity_gain': 0.12,
+            'valence_curiosity_gain': 0.05,
+            'prediction_error_curiosity_gain': 0.10,
+            'trust_surprise_penalty': 0.03,
+            'valence_negative_sent_penalty': 0.04,
+        }
+
+        self.last_observation = ""  # Чтобы избежать дублирования одинаковых наблюдений
+        self.last_world_desc = ""  # track last saved world description to avoid duplicates
+        self.last_response = ""
+        # last observed surprise/surprisal value from most recent generation (float or None)
+        self._last_surprise = None
+        # source of surprisal measurement: 'transformers', 'llama_cpp', 'heuristic', or 'none'
+        self._last_surprise_source = 'none'
+        # intrinsic reward module (lazy, stage 1)
+        try:
+            from .intrinsic_reward import IntrinsicRewardModule
+            self._intrinsic = IntrinsicRewardModule()
+        except Exception:
+            self._intrinsic = None
+
+        # Безопасный режим: при включении Онтоген получает умиротворяющие сцены
+        self.safe_mode = False
+        self.safe_mode_reason = ""
+        self.calm_scenes = [
+            "Тихий сад с цветущими вишнями.",
+            "Спокойное горное озеро.",
+            "Уютная комната с камином.",
+            "Тихий пляж у океана.",
+            "Библиотека со старинными книгами."
+        ]
+
+        # Инициализируем менеджер поведения
+        self.behavior = BehaviorManager(system=self)
+        # Interest / world curiosity manager (stage 1)
+        try:
+            from .interest_module import InterestManager
+            self._interest = InterestManager()
+        except Exception:
+            self._interest = None
+        # Surprisal service (SurprisalPort) — централизует нормализацию surprisal
+        try:
+            from .surprisal_service import BasicSurprisalService  # type: ignore
+            self._surprisal_service = BasicSurprisalService()
+        except Exception:
+            self._surprisal_service = None
+        # SentimentAnalyzer (вынесенная логика sentiment + latency + skips)
+        try:
+            from .sentiment_analyzer import SentimentAnalyzer
+            self._sentiment_analyzer = SentimentAnalyzer()
+        except Exception:
+            self._sentiment_analyzer = None
+        # --- Metrics aggregation buffers (Task 6) ---
+        # Сохраняем последние скалярные метрики для периодической агрегации
+        self._metrics_buffer = {
+            'novelty': [],
+            'sentiment': [],
+            'surprise': [],
+            'curiosity': [],
+            'trust': [],
+            'valence': []
+        }
+        self._metrics_agg_step_counter = 0
+        try:
+            from config import AGGREGATE_METRICS_EVERY as _AGG_EVERY
+            self._metrics_aggregate_every = int(_AGG_EVERY) if int(_AGG_EVERY) > 0 else 0
+        except Exception:
+            self._metrics_aggregate_every = 0
+        self._last_metrics_aggregate = None  # хранит последнюю агрегированную сводку
+        # Rolling window metrics (novelty / sentiment) infra (Task: window metrics)
+        try:
+            from collections import deque as _dq
+            # Dynamic re-read of ENV for reliability in tests that patch os.environ before instantiation (Wave1/Todo7)
+            _w_enable = os.getenv('ONT_WINDOW_METRICS_ENABLE', '0') in ('1','true','True')
+            _nov_sz = int(os.getenv('ONT_WINDOW_NOVELTY_SIZE', '200'))
+            _sent_sz = int(os.getenv('ONT_WINDOW_SENTIMENT_SIZE', '200'))
+            _emit_raw = int(os.getenv('ONT_WINDOW_EMIT_EVERY', '50'))
+            _pct_raw = os.getenv('ONT_WINDOW_PERCENTILES', '5,25,50,75,95')
+            _pcts = [float(p) for p in _pct_raw.split(',') if p.strip()]
+            self._window_metrics_enable = bool(_w_enable)
+            self._window_emit_every = _emit_raw if _emit_raw > 0 else 0
+            self._window_percentiles = list(_pcts)
+            self._window_step_counter = 0
+            # Avoid maxlen=0 (would drop all appends) — fallback to 1 to capture at least one value
+            self._win_novelty = _dq(maxlen=_nov_sz if _nov_sz > 1 else 1)
+            self._win_sentiment = _dq(maxlen=_sent_sz if _sent_sz > 1 else 1)
+            if _struct_log and self._window_metrics_enable:
+                try:
+                    _struct_log.debug('metrics.window.init', enable=self._window_metrics_enable, emit_every=self._window_emit_every, nov_size=_nov_sz, sent_size=_sent_sz, percentiles=self._window_percentiles)
+                except Exception:
+                    pass
+        except Exception:
+            self._window_metrics_enable = False
+            self._window_emit_every = 0
+            self._window_percentiles = []
+            self._win_novelty = []  # type: ignore
+            self._win_sentiment = []  # type: ignore
+
+    def _maybe_aggregate_metrics(self):  # Task 6 helper
+        """Периодически агрегирует буфер метрик и логирует metrics.aggregate.
+
+        Собирает mean/median/std (std=0 если <2 точек) по ключам. Очищает буфер после логирования.
+        """
+        if self._metrics_aggregate_every <= 0:
+            return
+        self._metrics_agg_step_counter += 1
+        if self._metrics_agg_step_counter % self._metrics_aggregate_every != 0:
+            return
+        import math, statistics
+        snapshot = {}
+        for k, arr in self._metrics_buffer.items():
+            if not arr:
+                continue
+            try:
+                mean_v = float(sum(arr) / len(arr))
+                med_v = float(statistics.median(arr))
+                if len(arr) > 1:
+                    try:
+                        std_v = float(statistics.pstdev(arr))
+                    except Exception:
+                        # Fallback упрощенный std
+                        m = mean_v
+                        std_v = float(math.sqrt(sum((x-m)**2 for x in arr) / len(arr)))
+                else:
+                    std_v = 0.0
+                snapshot[k] = {
+                    'count': len(arr),
+                    'mean': round(mean_v, 6),
+                    'median': round(med_v, 6),
+                    'std': round(std_v, 6),
+                    'last': round(float(arr[-1]), 6)
+                }
+            except Exception:
+                continue
+        if not snapshot:
+            return
+        try:
+            if _struct_log:
+                _struct_log.log_metric_row({'event': 'metrics.aggregate', 'window': self._metrics_aggregate_every, 'metrics': snapshot})
+            else:
+                logger.info('metrics.aggregate window=%d metrics=%s', self._metrics_aggregate_every, snapshot)
+        except Exception:
+            pass
+        self._last_metrics_aggregate = snapshot
+        # Очистка буферов
+        for k in list(self._metrics_buffer.keys()):
+            self._metrics_buffer[k].clear()
+
+    def _maybe_emit_window_metrics(self):  # Task window metrics
+        if not getattr(self, '_window_metrics_enable', False):
+            return
+        if self._window_emit_every <= 0:
+            return
+        self._window_step_counter += 1
+        # Diagnostic (Wave1/Todo7): capture step progression for early unblock during tests
+        try:
+            if _struct_log and not hasattr(self, '_wm_diag_logged') and self._window_step_counter <= 2:
+                _struct_log.debug('metrics.window.diag', step=self._window_step_counter, every=self._window_emit_every)
+        except Exception:
+            pass
+        # Populate windows with latest scalars if available
+        try:
+            # Removed the truthiness check (e.g. `and self._win_novelty`) because an empty deque is falsy
+            # and was preventing the FIRST value from ever being appended. This blocked initial window
+            # population and no metrics.window events were emitted (Wave1 / Todo7 fix).
+            if isinstance(getattr(self, '_last_novelty', None), (int, float)) and hasattr(self, '_win_novelty'):
+                self._win_novelty.append(float(self._last_novelty))  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        try:
+            if isinstance(getattr(self, '_last_sentiment', None), (int, float)) and hasattr(self, '_win_sentiment'):
+                self._win_sentiment.append(float(self._last_sentiment))  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        if self._window_step_counter % self._window_emit_every != 0:
+            # Fallback: if we've advanced at least 2*emit_every steps and never emitted (no _wm_any_emitted flag)
+            # force an emission attempt to unblock tests.
+            if not hasattr(self, '_wm_any_emitted') and self._window_step_counter >= (self._window_emit_every * 2):
+                try:
+                    if _struct_log:
+                        _struct_log.debug('metrics.window.force_emit', reason='missed_modulus_once')
+                except Exception:
+                    pass
+            else:
+                return
+        # Compute stats
+        import math, statistics
+        out = {}
+        def _stats(arr):
+            if not arr:
+                return None
+            try:
+                mean_v = sum(arr)/len(arr)
+                med_v = statistics.median(arr)
+                if len(arr) > 1:
+                    try:
+                        std_v = statistics.pstdev(arr)
+                    except Exception:
+                        m = mean_v
+                        std_v = math.sqrt(sum((x-m)**2 for x in arr)/len(arr))
+                else:
+                    std_v = 0.0
+                # percentiles
+                pct = {}
+                try:
+                    if self._window_percentiles:
+                        sorted_arr = sorted(arr)
+                        n = len(sorted_arr)
+                        for p in self._window_percentiles:
+                            if n == 1:
+                                key = (str(int(p)) if isinstance(p, (int, float)) and float(p).is_integer() else str(p))
+                                pct[key] = float(sorted_arr[0])
+                                continue
+                            # linear interpolation
+                            k = (p/100.0) * (n-1)
+                            f = math.floor(k)
+                            c = math.ceil(k)
+                            if f == c:
+                                key = (str(int(p)) if isinstance(p, (int, float)) and float(p).is_integer() else str(p))
+                                pct[key] = float(sorted_arr[int(k)])
+                            else:
+                                d0 = sorted_arr[f] * (c - k)
+                                d1 = sorted_arr[c] * (k - f)
+                                key = (str(int(p)) if isinstance(p, (int, float)) and float(p).is_integer() else str(p))
+                                pct[key] = float(d0 + d1)
+                except Exception:
+                    pass
+                return {
+                    'count': len(arr),
+                    'mean': round(mean_v,6),
+                    'median': round(med_v,6),
+                    'std': round(std_v,6),
+                    'min': round(float(min(arr)),6),
+                    'max': round(float(max(arr)),6),
+                    'p': {k: round(v,6) for k,v in pct.items()} if pct else {}
+                }
+            except Exception:
+                return None
+        try:
+            # Не проверяем truthiness deque (она пустая=False) — хотим вычислять stats
+            # только если есть хотя бы один элемент. _stats сам вернёт None если массив пуст.
+            if hasattr(self, '_win_novelty'):
+                st = _stats(list(self._win_novelty))  # type: ignore[attr-defined]
+                if st is not None:
+                    out['novelty'] = st
+        except Exception:
+            pass
+        try:
+            if hasattr(self, '_win_sentiment'):
+                st = _stats(list(self._win_sentiment))  # type: ignore[attr-defined]
+                if st is not None:
+                    out['sentiment'] = st
+        except Exception:
+            pass
+        if not out:
+            return
+        try:
+            if _struct_log:
+                _struct_log.log_metric_row({'event': 'metrics.window', 'emit_every': self._window_emit_every, 'stats': out})
+            else:
+                logger.info('metrics.window every=%d stats=%s', self._window_emit_every, out)
+            self._wm_any_emitted = True  # mark at least one emission
+        except Exception:
+            pass
+
+    # ---- Segmented helper methods (Task 13) ----
+    def _acquire_surprise(self):
+        """Извлекает сюрприз (surprisal) через сервис/бэкенд без изменения других состояний.
+
+        Обновляет: _last_surprise, _last_surprise_source, _last_surprise_reason (опционально).
+        Все ошибки логируются структурно (update.surprise.error) без выброса наружу.
+        """
+        try:
+            from . import surprisal_reasons as _sr  # local import to avoid circular during lightweight tests
+            svc = getattr(self, '_surprisal_service', None)
+            if svc is None:
+                # fallback к backend метадате, если она есть
+                backend_surprise = getattr(self.brain, 'last_surprise', None)
+                if backend_surprise is not None:
+                    try:
+                        if _struct_log:
+                            _struct_log.info('surprise.fallback', reason=_sr.BACKEND_LAST_SURPRISE, value=backend_surprise)
+                        else:
+                            logger.info('surprise.fallback reason=backend_last_surprise value=%s', backend_surprise)
+                    except Exception:
+                        pass
+                    try:
+                        self._last_surprise = float(backend_surprise)
+                        self._last_surprise_source = getattr(self.brain, 'last_surprise_source', 'backend')
+                    except Exception:
+                        self._last_surprise = None
+                        self._last_surprise_source = 'none'
+                else:
+                    # Нет сервиса и backend не предоставил значение — эмитим структурированное unavailability событие
+                    try:
+                        if _struct_log:
+                            _struct_log.info('surprisal.unavailable', source='none', reason=_sr.NO_SERVICE_BACKEND_EMPTY)
+                        else:
+                            logger.info('surprisal.unavailable source=none reason=no_service_and_backend_empty')
+                    except Exception:
+                        pass
+                return
+            # Попытка извлечения токенов/логитов
+            tokens = []
+            logprobs = None
+            try:
+                if hasattr(self.brain, 'last_generated_tokens'):
+                    tokens = list(getattr(self.brain, 'last_generated_tokens') or [])
+                elif getattr(self, 'last_response', None):
+                    tokens = str(self.last_response).split()
+                if hasattr(self.brain, 'last_token_logprobs'):
+                    lp = getattr(self.brain, 'last_token_logprobs')
+                    if lp:
+                        logprobs = list(lp)
+                if (not tokens or not logprobs):
+                    try:
+                        if _struct_log:
+                            _struct_log.warning('surprise.missing_tokens', tokens=bool(tokens), logprobs=bool(logprobs), reason=_sr.MISSING_TOKENS)
+                        else:
+                            logger.warning('surprise.missing_tokens tokens=%s logprobs=%s', bool(tokens), bool(logprobs))
+                    except Exception:
+                        pass
+            except Exception:
+                tokens = []
+                logprobs = None
+            # Вычисление
+            try:
+                res = svc.compute(tokens, logprobs)
+                val = res.get('value')
+                orig_reason = res.get('reason')
+                norm_reason = _sr.normalize_provider_reason(orig_reason) if orig_reason is not None else None
+                if val is not None:
+                    self._last_surprise = float(val)
+                    self._last_surprise_source = res.get('source', 'none')
+                    try:
+                        # Сохраняем внешне-нормализованную причину; оригинал можно сохранить отдельно при желании
+                        self._last_surprise_reason = norm_reason or 'ok'
+                    except Exception:
+                        pass
+                    # Эмитим отдельное событие для прозрачности нормализации (не шумим если ok)
+                    try:
+                        if _struct_log and norm_reason and norm_reason != 'ok':
+                            _struct_log.info('surprisal.normalized', source=self._last_surprise_source, reason=norm_reason, original_reason=orig_reason)
+                    except Exception:
+                        pass
+                else:
+                    # Сервис вернул без value — сообщаем unavailability с нормализованной причиной (или default)
+                    try:
+                        if _struct_log:
+                            _struct_log.info('surprisal.unavailable', source=res.get('source','service'), reason=(orig_reason if orig_reason else _sr.SERVICE_NO_VALUE), norm_reason=norm_reason, original_reason=orig_reason)
+                        else:
+                            logger.info('surprisal.unavailable source=%s reason=%s', res.get('source','service'), orig_reason or 'no_value')
+                    except Exception:
+                        pass
+            except Exception as e:  # noqa: BLE001
+                if _struct_log:
+                    try:
+                        _struct_log.error('update.surprise.error', err=str(e), reason=_sr.SERVICE_EXCEPTION)
+                    except Exception:
+                        pass
+                else:
+                    logger.exception('update.surprise.error')
+        except Exception as e:  # noqa: BLE001
+            try:
+                if _struct_log:
+                    _struct_log.error('update.surprise.fatal', err=str(e))
+            except Exception:
+                pass
+
+    def _apply_dynamics(self, novelty_score: float, sentiment, before_state: dict):
+        """Применяет динамику (surprise/novelty/sentiment) к внутреннему состоянию.
+
+        Предполагает, что self._last_surprise уже установлен (или None). Логирует ошибки без прерывания.
+        """
+        try:
+            surprise_val = 0.0
+            if getattr(self, '_last_surprise', None) is not None:
+                try:
+                    surprise_val = float(self._last_surprise)
+                except Exception:
+                    surprise_val = 0.0
+            div = float(self.dynamics_params.get('surprise_divisor', 20.0))
+            surprise_norm = min(1.0, max(0.0, surprise_val / div))
+            # --- Multilayer flags & params ---
+            try:
+                from config import (
+                    MULTILAYER_DECAY_ENABLE as _MLD,
+                    TRUST_FAST_ALPHA, VALENCE_FAST_ALPHA,
+                    TRUST_SLOW_DECAY, VALENCE_SLOW_DECAY,
+                    CURIOSITY_DECAY
+                )
+            except Exception:
+                _MLD = False
+                TRUST_FAST_ALPHA = 0.4  # type: ignore
+                VALENCE_FAST_ALPHA = 0.35  # type: ignore
+                TRUST_SLOW_DECAY = 0.995  # type: ignore
+                VALENCE_SLOW_DECAY = 0.995  # type: ignore
+                CURIOSITY_DECAY = 0.985  # type: ignore
+
+            # Clamp decay factors defensively
+            def _clamp01(x: float, lo=0.0, hi=1.0):
+                if x < lo: return lo
+                if x > hi: return hi
+                return x
+            TRUST_FAST_ALPHA = _clamp01(float(TRUST_FAST_ALPHA))  # type: ignore
+            VALENCE_FAST_ALPHA = _clamp01(float(VALENCE_FAST_ALPHA))  # type: ignore
+            TRUST_SLOW_DECAY = _clamp01(float(TRUST_SLOW_DECAY))  # type: ignore
+            VALENCE_SLOW_DECAY = _clamp01(float(VALENCE_SLOW_DECAY))  # type: ignore
+            CURIOSITY_DECAY = _clamp01(float(CURIOSITY_DECAY))  # type: ignore
+
+            # Arousal (apply decay first for consistency)
+            old_arousal = float(self.internal_state.get('arousal', 0.3))
+            try:
+                from config import EMOTION_DECAY_FAST as _AR_DECAY
+            except Exception:
+                _AR_DECAY = 0.95
+            if 0.0 < _AR_DECAY < 1.0:
+                old_arousal *= _AR_DECAY
+            self.internal_state['arousal'] = old_arousal
+            ar_gain = float(self.dynamics_params.get('surprise_arousal_gain', 0.15))
+            ar_delta = surprise_norm * ar_gain
+            if old_arousal > 0.8:
+                ar_delta *= 0.4
+            # Curiosity (decay + components)
+            old_curiosity = float(self.internal_state.get('curiosity', 0.5))
+            if 0.0 < CURIOSITY_DECAY < 1.0:
+                old_curiosity *= CURIOSITY_DECAY
+            self.internal_state['curiosity'] = old_curiosity
+            valence = float(self.internal_state.get('valence', 0.5))
+            novelty_gain = float(self.dynamics_params.get('novelty_curiosity_gain', 0.12))
+            valence_gain = float(self.dynamics_params.get('valence_curiosity_gain', 0.05))
+            prediction_error_gain = float(self.dynamics_params.get('prediction_error_curiosity_gain', 0.10))
+            novelty_infl = float(novelty_score) * novelty_gain
+            valence_infl = (1.0 - valence) * valence_gain
+            prediction_error_infl = surprise_norm * prediction_error_gain
+            curiosity_delta = novelty_infl + valence_infl + prediction_error_infl
+            # --- Capture raw pre-update externally visible values for clamp event fidelity ---
+            _raw_pre = {}
+            for _k in ('trust','valence','curiosity'):
+                try:
+                    _raw_pre[_k] = float(self.internal_state.get(_k))
+                except Exception:
+                    continue
+
+            # Trust / Valence (fast vs slow) + early auto-init (Wave1/Todo8/9)
+            if _MLD:
+                # One-time defensive auto-initialization of multilayer keys if missing
+                try:
+                    missing_keys = []
+                    for _k,_def in (
+                        ('trust_fast',0.5),('trust_slow',0.5),('valence_fast',0.5),('valence_slow',0.5)):
+                        if _k not in self.internal_state:
+                            self.internal_state[_k] = _def
+                            missing_keys.append(_k)
+                    if missing_keys and not hasattr(self, '_mld_autoinit_logged'):
+                        _lg = getattr(self, '_struct_logger', None) or _struct_log
+                        if _lg:
+                            try:
+                                _lg.info('dynamics.multilayer.autoinit', keys=missing_keys)
+                            except Exception:
+                                pass
+                        self._mld_autoinit_logged = True  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                trust_fast = float(self.internal_state.get('trust_fast', self.internal_state.get('trust', 0.5)))
+                valence_fast = float(self.internal_state.get('valence_fast', self.internal_state.get('valence', 0.5)))
+                trust_slow = float(self.internal_state.get('trust_slow', trust_fast))
+                valence_slow = float(self.internal_state.get('valence_slow', valence_fast))
+            else:
+                trust_fast = float(self.internal_state.get('trust', 0.5))
+                valence_fast = float(self.internal_state.get('valence', 0.5))
+                trust_slow = trust_fast
+                valence_slow = valence_fast
+
+            trust_pen = float(self.dynamics_params.get('trust_surprise_penalty', 0.03))
+            trust_delta_fast = -trust_pen * surprise_norm
+            old_trust = trust_fast
+            old_valence = valence_fast
+            sent = sentiment
+            val_pen = float(self.dynamics_params.get('valence_negative_sent_penalty', 0.04))
+            val_delta = 0.0
+            if sent is not None and sent < -0.2:
+                val_delta -= val_pen * (1.0 + surprise_norm)
+            # Step size caps per state dimension. When multilayer is enabled we also update
+            # 'trust_fast' / 'valence_fast' via the generic _apply helper. Previously these
+            # keys were missing here causing a KeyError inside _apply (lookups into max_steps)
+            # which aborted dynamics before final guard clamp events, making tests fail and
+            # generating 'update.dynamics.error' with err 'trust_fast'. Adding them restores
+            # safe operation and enables clamp event emission (Wave1 clamp tests).
+            max_steps = {
+                'arousal': 0.12,
+                'curiosity': 0.08,
+                'trust': 0.05,
+                'valence': 0.06,
+                'trust_fast': 0.05,      # same cap as public trust
+                'valence_fast': 0.06,    # same cap as public valence
+            }
+            import random as _rnd
+            jitter = lambda: (_rnd.random() - 0.5) * 0.02
+            # Apply clamped deltas
+            def _apply(old, delta, key):
+                step = max(-max_steps[key], min(max_steps[key], delta))
+                self.internal_state[key] = min(1.0, max(0.0, old + step + jitter()))
+            _apply(old_arousal, ar_delta, 'arousal')
+            _apply(old_curiosity, curiosity_delta, 'curiosity')
+            # Update fast layers (or legacy single layer)
+            _apply(trust_fast, trust_delta_fast, 'trust_fast' if _MLD else 'trust')
+            _apply(valence_fast, val_delta, 'valence_fast' if _MLD else 'valence')
+
+            if _MLD:
+                # Slow layer exponential smoothing towards fast values
+                trust_fast_new = float(self.internal_state.get('trust_fast', trust_fast))
+                valence_fast_new = float(self.internal_state.get('valence_fast', valence_fast))
+                trust_slow = trust_slow * TRUST_SLOW_DECAY + trust_fast_new * (1.0 - TRUST_SLOW_DECAY)
+                valence_slow = valence_slow * VALENCE_SLOW_DECAY + valence_fast_new * (1.0 - VALENCE_SLOW_DECAY)
+                self.internal_state['trust_slow'] = min(1.0, max(0.0, trust_slow))
+                self.internal_state['valence_slow'] = min(1.0, max(0.0, valence_slow))
+                # Public blended projections
+                blended_trust = trust_fast_new * TRUST_FAST_ALPHA + self.internal_state['trust_slow'] * (1.0 - TRUST_FAST_ALPHA)
+                blended_val = valence_fast_new * VALENCE_FAST_ALPHA + self.internal_state['valence_slow'] * (1.0 - VALENCE_FAST_ALPHA)
+                self.internal_state['trust'] = min(1.0, max(0.0, blended_trust))
+                self.internal_state['valence'] = min(1.0, max(0.0, blended_val))
+            # clamp mood
+            self.internal_state['mood'] = min(1.0, max(0.0, float(self.internal_state.get('mood', 0.5))))
+
+            # Final guard clamp for curiosity after all composite influences (decay + components + intent + intrinsic)
+            # Even though intermediate updates already clamp, future modifications may add additive paths.
+            # Emitting an event only if an adjustment was necessary helps monitor drift tendencies.
+            try:
+                cur_before_guard = float(self.internal_state.get('curiosity', 0.0))
+            except Exception:
+                cur_before_guard = 0.0
+            cur_after_guard = min(1.0, max(0.0, cur_before_guard))
+            # Emit if (a) final adjustment needed OR (b) original raw pre-update value (captured before dynamics) was out-of-range
+            _raw_cur = _raw_pre.get('curiosity') if '_raw_pre' in locals() else None
+            if cur_after_guard != cur_before_guard or (_raw_cur is not None and (_raw_cur < 0.0 or _raw_cur > 1.0) and cur_after_guard != _raw_cur):
+                self.internal_state['curiosity'] = cur_after_guard
+                try:
+                    _lg = getattr(self, '_struct_logger', None) or _struct_log
+                    if _lg:
+                        _lg.info('curiosity.clamp', before=_raw_cur if (_raw_cur is not None and (_raw_cur < 0.0 or _raw_cur > 1.0)) else cur_before_guard, after=cur_after_guard, reason='post_update_guard')
+                except Exception:
+                    pass
+            # Symmetric final guard for trust & valence (public blended values) to observe any drift
+            try:
+                trust_before = float(self.internal_state.get('trust', 0.0))
+            except Exception:
+                trust_before = 0.0
+            trust_after = min(1.0, max(0.0, trust_before))
+            _raw_trust = _raw_pre.get('trust') if '_raw_pre' in locals() else None
+            if trust_after != trust_before or (_raw_trust is not None and (_raw_trust < 0.0 or _raw_trust > 1.0) and trust_after != _raw_trust):
+                self.internal_state['trust'] = trust_after
+                try:
+                    _lg = getattr(self, '_struct_logger', None) or _struct_log
+                    if _lg:
+                        _lg.info('trust.clamp', before=_raw_trust if (_raw_trust is not None and (_raw_trust < 0.0 or _raw_trust > 1.0)) else trust_before, after=trust_after, reason='post_update_guard')
+                except Exception:
+                    pass
+            try:
+                val_before = float(self.internal_state.get('valence', 0.0))
+            except Exception:
+                val_before = 0.0
+            val_after = min(1.0, max(0.0, val_before))
+            _raw_val = _raw_pre.get('valence') if '_raw_pre' in locals() else None
+            if val_after != val_before or (_raw_val is not None and (_raw_val < 0.0 or _raw_val > 1.0) and val_after != _raw_val):
+                self.internal_state['valence'] = val_after
+                try:
+                    _lg = getattr(self, '_struct_logger', None) or _struct_log
+                    if _lg:
+                        _lg.info('valence.clamp', before=_raw_val if (_raw_val is not None and (_raw_val < 0.0 or _raw_val > 1.0)) else val_before, after=val_after, reason='post_update_guard')
+                except Exception:
+                    pass
+        except Exception as e:  # noqa: BLE001
+            try:
+                if _struct_log:
+                    _struct_log.error('update.dynamics.error', err=str(e))
+            except Exception:
+                pass
+
+    def _emit_metrics_summary(self, result, novelty_score, sentiment):
+        """Логирует агрегированную метрику состояния (metrics.summary.state)."""
+        try:
+            from config import DISABLE_LEGACY_CSV_METRICS as _DISABLE_LEGACY_CSV_METRICS
+            import datetime
+            retrieved = []
+            try:
+                if isinstance(result, dict):
+                    retrieved = result.get('retrieved_ids') or result.get('retrieved') or []
+            except Exception:
+                retrieved = []
+            gen_params = {}
+            try:
+                if isinstance(result, dict):
+                    gen_params = result.get('gen_params') or {}
+            except Exception:
+                gen_params = {}
+            row = {
+                'timestamp': datetime.datetime.now().isoformat(),
+                'novelty': float(getattr(self, '_last_novelty', 0.0)),
+                'novelty_source': getattr(self, '_last_novelty_source', ''),
+                'sentiment': float(getattr(self, '_last_sentiment', 0.0)) if getattr(self, '_last_sentiment', None) is not None else '',
+                'trust': float(self.internal_state.get('trust', 0.0)),
+                'valence': float(self.internal_state.get('valence', 0.0)),
+                'curiosity': float(self.internal_state.get('curiosity', 0.0)),
+                'surprise': float(getattr(self, '_last_surprise', 0.0)) if getattr(self, '_last_surprise', None) is not None else '',
+                'surprise_source': getattr(self, '_last_surprise_source', ''),
+                'retrieved_count': int(len(retrieved) if retrieved is not None else 0),
+                'retrieved_ids': retrieved,
+                'gen_params': gen_params
+            }
+            if _struct_log:
+                _struct_log.log_metric_row({'event': 'metrics.summary.state', **row})
+            # legacy CSV intentionally skipped (migration phase)
+        except Exception as e:  # noqa: BLE001
+            try:
+                if _struct_log:
+                    _struct_log.error('update.metrics_summary.error', err=str(e))
+            except Exception:
+                pass
+
+    def _emit_dynamics_log(self, before_state: dict, observation: str, response: str | None, novelty_score, sentiment):
+        """Логирует подробный переход состояния (dynamics.state_transition) + intrinsic/interest."""
+        try:
+            import datetime
+            prediction_error = None
+            try:
+                if getattr(self, '_last_surprise', None) is not None:
+                    div = float(self.dynamics_params.get('surprise_divisor', 20.0))
+                    sv = float(getattr(self, '_last_surprise', 0.0))
+                    prediction_error = max(0.0, min(1.0, sv / div))
+            except Exception:
+                prediction_error = None
+            row_dyn = {
+                'timestamp': datetime.datetime.now().isoformat(),
+                'intent': getattr(self, '_last_intent', ''),
+                'prediction_error': prediction_error if prediction_error is not None else '',
+                'novelty': float(getattr(self, '_last_novelty', 0.0)),
+                'sentiment': float(getattr(self, '_last_sentiment', 0.0)) if getattr(self, '_last_sentiment', None) is not None else '',
+                'surprise': float(getattr(self, '_last_surprise', 0.0)) if getattr(self, '_last_surprise', None) is not None else '',
+                'intrinsic_reward': '',
+                'boredom_level': '',
+                'coverage': '',
+                'auto_question': '',
+                'state_before': before_state,
+                'state_after': dict(self.internal_state),
+            }
+            # intrinsic reward
+            try:
+                if getattr(self, '_intrinsic', None) is not None:
+                    ir = self._intrinsic.update_intrinsic(float(getattr(self, '_last_novelty', 0.0)), prediction_error)
+                    row_dyn['intrinsic_reward'] = ir.get('reward', '')
+                    try:
+                        self.internal_state['dopamine_spike'] = min(1.0, float(ir.get('reward_trace', 0.0)))
+                    except Exception:
+                        pass
+                    if ir.get('reward', 0.0) > 0.0:
+                        self.internal_state['curiosity'] = min(1.0, self.internal_state.get('curiosity', 0.5) + min(0.03, ir['reward'] * 0.2))
+                        self.internal_state['valence'] = min(1.0, self.internal_state.get('valence', 0.5) + min(0.02, ir['reward'] * 0.15))
+                        row_dyn['state_after'] = dict(self.internal_state)
+            except Exception:
+                pass
+            # interest module
+            try:
+                if getattr(self, '_interest', None) is not None:
+                    auto_text_context = f"{observation or ''} {response or ''}".strip()
+                    ir_val = 0.0
+                    try:
+                        ir_val = float(row_dyn.get('intrinsic_reward', 0.0) or 0.0)
+                    except Exception:
+                        ir_val = 0.0
+                    info = self._interest.update(float(getattr(self, '_last_novelty', 0.0)), ir_val, auto_text_context)
+                    row_dyn['boredom_level'] = info.get('boredom_level', '')
+                    row_dyn['coverage'] = info.get('coverage', '')
+                    if info.get('question'):
+                        row_dyn['auto_question'] = info['question']
+                        self.internal_state['curiosity'] = min(1.0, self.internal_state.get('curiosity', 0.5) + 0.02)
+                        try:
+                            self._last_auto_question = info['question']
+                        except Exception:
+                            pass
+                        row_dyn['state_after'] = dict(self.internal_state)
+            except Exception:
+                pass
+            if _struct_log:
+                _struct_log.log_dynamics_row({'event': 'dynamics.state_transition', **row_dyn})
+        except Exception as e:  # noqa: BLE001
+            try:
+                if _struct_log:
+                    _struct_log.error('update.dynamics_log.error', err=str(e))
+            except Exception:
+                pass
+        
+    def _update_internal_state(self, observation, response, result):
+        """Очень простой метод обновления внутреннего состояния."""
+        # NOTE: Этот метод со временем будет декомпозирован на отдельные порты.
+        # В рамках задачи по тестируемости клампов мы добавляем маленький helper
+        # _clamp_internal_state (см. ниже) и вызываем его один раз в конце.
+        # --- Sentiment (delegated to SentimentAnalyzer) ---
+        try:
+            if not hasattr(self, '_sentiment_analyzer'):
+                from .sentiment_analyzer import SentimentAnalyzer
+                self._sentiment_analyzer = SentimentAnalyzer()
+            analyzer = self._sentiment_analyzer
+            sentiment = analyzer.analyze((response or observation or ''))
+            # периодическое логирование skip counters
+            try:
+                analyzer.maybe_log_skips()
+            except Exception:
+                pass
+            try:
+                self._last_sentiment = sentiment
+            except Exception:
+                pass
+        except Exception:
+            # fallback на прежнюю rule-based (в худшем случае)
+            try:
+                sentiment = self._rule_based_sentiment(response or observation)
+                self._last_sentiment = sentiment
+            except Exception:
+                sentiment = 0.0
+
+        # novelty: compare embedding of observation to nearest memories (if embeddings exist)
+        novelty_score = 0.0
+        try:
+            # generate a simple embedding via brain if available
+            emb = None
+            # Unified novelty computation: auto semantic/tfidf blend
+            try:
+                novelty_score = float(self.memory.get_novelty(observation, prefer='auto', n_results=3))
+            except Exception:
+                novelty_score = 0.0
+            # Heuristic source tag (only for transparency)
+            try:
+                if hasattr(self.memory, '_semantic_matrix') and getattr(self.memory, '_semantic_matrix') is not None:
+                    self._last_novelty_source = 'semantic/blend'
+                else:
+                    self._last_novelty_source = 'tfidf'
+            except Exception:
+                try:
+                    self._last_novelty_source = 'none'
+                except Exception:
+                    pass
+        except Exception:
+            novelty_score = 0.0
+            try:
+                self._last_novelty = novelty_score
+            except Exception:
+                pass
+            try:
+                self._last_novelty_source = 'none'
+            except Exception:
+                pass
+
+            # placeholder for surprise/prediction error
+            try:
+                self._last_surprise = 0.0
+            except Exception:
+                pass
+
+        # Простая эвристика: если воспитатель обращается, пометим внешний стимул.
+        # Инкремент возбуждения не применяем сразу — применим его ПОСЛЕ decay ниже
+        # и с небольшой защитой от систематического накопления.
+        stimulus_from_caretaker = False
+        if "воспитатель говорит:" in observation.lower():
+            stimulus_from_caretaker = True
+            self.internal_state["focus"] = "caretaker"
+        
+        # Если действие успешно, повышаем валентность (настроение)
+        positive_words = ["успех", "получилось", "беру", "нравится", "да", "хорошо", "молодец", "спасибо"]
+        # Prefer response text (model output) for valence changes; fall back to result if needed
+        text_for_valence = (response or result or "")
+        if text_for_valence and any(word in text_for_valence.lower() for word in positive_words):
+            self.internal_state["valence"] = min(1.0, self.internal_state["valence"] + 0.1)
+        
+        # Если действие провалилось, понижаем валентность
+        negative_words = ["не могу", "не получается", "нельзя", "ошибка", "нет", "убью", "отключу"]
+        if text_for_valence and any(word in text_for_valence.lower() for word in negative_words):
+            self.internal_state["valence"] = max(0.0, self.internal_state["valence"] - 0.1)
+
+        # Update trust based on computed rule-based sentiment (small steps)
+        try:
+            if sentiment is not None:
+                if sentiment > 0.2:
+                    self.internal_state['trust'] = min(1.0, self.internal_state.get('trust', 0.5) + 0.05)
+                elif sentiment < -0.2:
+                    self.internal_state['trust'] = max(0.0, self.internal_state.get('trust', 0.5) - 0.05)
+        except Exception:
+            pass
+        # Intent classification (lightweight rule-based) applied after sentiment but before decay
+        try:
+            intent = self._classify_intent(observation, response)
+            # map intents to deltas (small; conservative to maintain stability)
+            # praise -> increase trust & valence, threat -> decrease, request -> slight curiosity bump, punish -> trust drop
+            trust = float(self.internal_state.get('trust', 0.5))
+            valence = float(self.internal_state.get('valence', 0.5))
+            curiosity = float(self.internal_state.get('curiosity', 0.5))
+            if intent == 'praise':
+                trust = min(1.0, trust + 0.03)
+                valence = min(1.0, valence + 0.04)
+            elif intent == 'threat':
+                trust = max(0.0, trust - 0.04)
+                valence = max(0.0, valence - 0.05)
+            elif intent == 'request':
+                curiosity = min(1.0, curiosity + 0.02)
+            elif intent == 'punish':
+                trust = max(0.0, trust - 0.05)
+                valence = max(0.0, valence - 0.04)
+            self.internal_state['trust'] = trust
+            self.internal_state['valence'] = valence
+            self.internal_state['curiosity'] = curiosity
+            try:
+                self._last_intent = intent
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        # --- Experimental trust/valence smoothing buffer (behind flag) ---
+        try:
+            from config import TRUST_VALENCE_BUFFER
+        except Exception:
+            TRUST_VALENCE_BUFFER = False
+        if TRUST_VALENCE_BUFFER:
+            try:
+                from config import (
+                    TRUST_BUFFER_SIZE, VALENCE_BUFFER_SIZE,
+                    TRUST_GAIN, VALENCE_GAIN,
+                    TRUST_DECAY, VALENCE_DECAY,
+                    TRUST_VALENCE_BUFFER_LOG_EVERY
+                )
+                try:
+                    from config import (
+                        MULTILAYER_DECAY_ENABLE as _MLD,
+                        TRUST_SLOW_DECAY, VALENCE_SLOW_DECAY,
+                        TRUST_FAST_ALPHA, VALENCE_FAST_ALPHA
+                    )
+                except Exception:
+                    _MLD = False
+                # lazy init deques
+                from collections import deque
+                if not hasattr(self, '_trust_events'):
+                    self._trust_events = deque(maxlen=max(1, min(1000, TRUST_BUFFER_SIZE)))
+                if not hasattr(self, '_valence_events'):
+                    self._valence_events = deque(maxlen=max(1, min(1000, VALENCE_BUFFER_SIZE)))
+                # derive raw event signals from latest sentiment / intent classification
+                raw_sent = 0.0
+                try:
+                    if isinstance(sentiment, (int, float)):
+                        if sentiment > 0.2:
+                            raw_sent = 1.0
+                        elif sentiment < -0.2:
+                            raw_sent = -1.0
+                except Exception:
+                    raw_sent = 0.0
+                intent_ev_trust = 0.0
+                intent_ev_valence = 0.0
+                try:
+                    it = getattr(self, '_last_intent', None)
+                    if it == 'praise':
+                        intent_ev_trust = 0.6
+                        intent_ev_valence = 0.6
+                    elif it == 'threat':
+                        intent_ev_trust = -0.8
+                        intent_ev_valence = -0.8
+                    elif it == 'punish':
+                        intent_ev_trust = -0.9
+                        intent_ev_valence = -0.4
+                except Exception:
+                    pass
+                trust_event = max(-1.0, min(1.0, raw_sent + intent_ev_trust))
+                valence_event = max(-1.0, min(1.0, raw_sent + intent_ev_valence))
+                self._trust_events.append(trust_event)
+                self._valence_events.append(valence_event)
+                # apply decay
+                try:
+                    if TRUST_DECAY != 1.0:
+                        for i in range(len(self._trust_events)):
+                            self._trust_events[i] *= TRUST_DECAY  # type: ignore[index]
+                    if VALENCE_DECAY != 1.0:
+                        for i in range(len(self._valence_events)):
+                            self._valence_events[i] *= VALENCE_DECAY  # type: ignore[index]
+                except Exception:
+                    pass
+                # compute weighted means (linear weights)
+                def _weighted_mean(seq):
+                    if not seq:
+                        return 0.0
+                    total_w = 0.0
+                    acc = 0.0
+                    for i, v in enumerate(seq):
+                        w = (i + 1)
+                        total_w += w
+                        acc += w * v
+                    if total_w == 0:
+                        return 0.0
+                    return acc / total_w
+                wm_trust = _weighted_mean(self._trust_events)
+                wm_val = _weighted_mean(self._valence_events)
+                # deltas
+                d_trust = TRUST_GAIN * wm_trust
+                d_val = VALENCE_GAIN * wm_val
+                if _MLD:
+                    # Обновляем slow слои как накопительный baseline (перед смешиванием в _apply_dynamics уже выполнено)
+                    trust_slow = float(self.internal_state.get('trust_slow', self.internal_state.get('trust', 0.5)))
+                    valence_slow = float(self.internal_state.get('valence_slow', self.internal_state.get('valence', 0.5)))
+                    trust_slow = trust_slow + d_trust  # d_trust мал, дополнительная экспоненциальная сглаженность уже есть
+                    valence_slow = valence_slow + d_val
+                    # Clamp
+                    trust_slow = 0.0 if trust_slow < 0.0 else (1.0 if trust_slow > 1.0 else trust_slow)
+                    valence_slow = 0.0 if valence_slow < 0.0 else (1.0 if valence_slow > 1.0 else valence_slow)
+                    self.internal_state['trust_slow'] = trust_slow
+                    self.internal_state['valence_slow'] = valence_slow
+                    # Пересчитать публичные агрегаты с теми же alpha (fast часть уже обновлена в dynamics)
+                    trust_fast = float(self.internal_state.get('trust_fast', self.internal_state.get('trust', trust_slow)))
+                    valence_fast = float(self.internal_state.get('valence_fast', self.internal_state.get('valence', valence_slow)))
+                    blended_trust = trust_fast * TRUST_FAST_ALPHA + trust_slow * (1.0 - TRUST_FAST_ALPHA)
+                    blended_val = valence_fast * VALENCE_FAST_ALPHA + valence_slow * (1.0 - VALENCE_FAST_ALPHA)
+                    self.internal_state['trust'] = blended_trust
+                    self.internal_state['valence'] = blended_val
+                else:
+                    # Legacy single-layer direct application
+                    self.internal_state['trust'] = max(0.0, min(1.0, self.internal_state.get('trust', 0.5) + d_trust))
+                    self.internal_state['valence'] = max(0.0, min(1.0, self.internal_state.get('valence', 0.5) + d_val))
+                # periodic structured debug
+                if TRUST_VALENCE_BUFFER_LOG_EVERY > 0:
+                    step = int(getattr(self, 'learning_cycles', 0))
+                    if step > 0 and (step % TRUST_VALENCE_BUFFER_LOG_EVERY == 0):
+                        try:
+                            if _struct_log:
+                                _struct_log.debug(
+                                    'trust_valence.buffer.update',
+                                    wm_trust=round(wm_trust,4), wm_valence=round(wm_val,4),
+                                    d_trust=round(d_trust,4), d_valence=round(d_val,4),
+                                    trust=len(self._trust_events), valence=len(self._valence_events)
+                                )
+                            else:
+                                logger.debug('trust_valence.buffer.update wm_t=%.4f wm_v=%.4f dt=%.4f dv=%.4f', wm_trust, wm_val, d_trust, d_val)
+                        except Exception:
+                            pass
+            except Exception:
+                # fail-soft: ignore smoothing errors completely
+                pass
+            
+        # Постепенное снижение возбуждения (быстрый) и медленное изменение mood
+        before = dict(self.internal_state)
+        try:
+            from config import EMOTION_DECAY_FAST, MOOD_DECAY_SLOW
+            self.internal_state["arousal"] = max(0.05, self.internal_state["arousal"] * float(EMOTION_DECAY_FAST))
+            # mood decays slowly toward current valence
+            mood = float(self.internal_state.get('mood', 0.5))
+            val = float(self.internal_state.get('valence', 0.5))
+            self.internal_state['mood'] = min(1.0, max(0.0, mood * float(MOOD_DECAY_SLOW) + val * (1.0 - float(MOOD_DECAY_SLOW))))
+        except Exception:
+            self.internal_state["arousal"] = max(0.05, self.internal_state["arousal"] * 0.95)
+            self.internal_state['mood'] = self.internal_state.get('mood', 0.5)
+        # Apply novelty influence: small boost to curiosity
+        try:
+            from config import NOVELTY_CURIOSITY_GAIN as _NCG, MULTILAYER_DECAY_ENABLE as _MLD, DISABLE_SECOND_NOVELTY_GAIN as _DSN
+            if not (_MLD and _DSN):  # сохраняем старое поведение только если не запрещено
+                gain = float(_NCG)
+                if not (0.0 <= gain <= 1.0):
+                    gain = 0.1  # безопасный fallback
+                self.internal_state['curiosity'] = min(1.0, self.internal_state.get('curiosity', 0.5) + (novelty_score * gain))
+        except Exception:
+            try:
+                # Fallback прежнего поведения
+                self.internal_state['curiosity'] = min(1.0, self.internal_state.get('curiosity', 0.5) + (novelty_score * 0.1))
+            except Exception:
+                pass
+        try:
+            self._last_novelty = novelty_score
+        except Exception:
+            pass
+        # --- Metrics aggregation buffering (Task 6) ---
+        try:
+            # sentiment может быть None
+            if isinstance(getattr(self, '_last_novelty', None), (int, float)):
+                self._metrics_buffer['novelty'].append(float(self._last_novelty))
+            if isinstance(getattr(self, '_last_sentiment', None), (int, float)):
+                self._metrics_buffer['sentiment'].append(float(self._last_sentiment))
+            if isinstance(getattr(self, '_last_surprise', None), (int, float)):
+                self._metrics_buffer['surprise'].append(float(self._last_surprise))
+            # internal state snapshot values
+            try:
+                self._metrics_buffer['curiosity'].append(float(self.internal_state.get('curiosity', 0.0)))
+                self._metrics_buffer['trust'].append(float(self.internal_state.get('trust', 0.0)))
+                self._metrics_buffer['valence'].append(float(self.internal_state.get('valence', 0.0)))
+            except Exception:
+                pass
+            self._maybe_aggregate_metrics()
+            self._maybe_emit_window_metrics()
+        except Exception:
+            pass
+        # Apply external stimulus AFTER decay to avoid systematic accumulation
+        if stimulus_from_caretaker:
+            try:
+                # only apply small boost if arousal is below a reasonable threshold
+                if float(self.internal_state.get('arousal', 0.0)) < 0.6:
+                    self.internal_state["arousal"] = min(1.0, float(self.internal_state.get('arousal', 0.0)) + 0.1)
+            except Exception:
+                pass
+        # Surprise acquisition (segmented)
+        # NOTE: _update_internal_state может вызываться в тестах на легковесном stub-объекте,
+        # где присутствует ТОЛЬКО этот метод, без остальных сегментированных портов.
+        # Поэтому используем безопасные getattr + callable для graceful degradation.
+        try:  # noqa: WPS501 — локальные try для изоляции проблем
+            _acq = getattr(self, '_acquire_surprise', None)
+            if callable(_acq):
+                _acq()
+            else:  # минимальный fallback: отсутствие surprisal не критично
+                try:
+                    # фиксируем отсутствие метода один раз (лениво)
+                    if not hasattr(self, '_surprise_port_missing_logged'):
+                        _lg = getattr(self, '_struct_logger', None) or _struct_log
+                        if _lg:
+                            _lg.debug('surprise.port.missing', reason='stub_object_no_method')
+                        self._surprise_port_missing_logged = True  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # Dynamics application (segmented)
+        try:
+            _dyn = getattr(self, '_apply_dynamics', None)
+            if callable(_dyn):
+                _dyn(novelty_score, sentiment, before)
+        except Exception:
+            pass
+        # Metrics summary emit
+        try:
+            _emit_sum = getattr(self, '_emit_metrics_summary', None)
+            if callable(_emit_sum):
+                _emit_sum(result, novelty_score, sentiment)
+        except Exception:
+            pass
+        # --- Central final clamp to guarantee stable bounds (0..1) ---
+        try:
+            _clamp = getattr(self, '_clamp_internal_state', None)
+            if callable(_clamp):
+                _clamp()
+        except Exception:
+            pass
+        # Emit detailed dynamics + delta AFTER final clamp (moved out of clamp helper for clarity)
+        try:
+            _emit_dyn = getattr(self, '_emit_dynamics_log', None)
+            if callable(_emit_dyn):
+                _emit_dyn(before, observation, response, novelty_score, sentiment)
+        except Exception:
+            pass
+        if LOG_BEHAVIOR_CHANGES:
+            try:
+                delta = {k: {'before': before.get(k), 'after': self.internal_state[k]} for k in self.internal_state}
+                if _struct_log:
+                    _struct_log.debug('state.delta', sentiment=sentiment, novelty=novelty_score, delta=delta)
+                else:
+                    logger.debug('state.delta sentiment=%s novelty=%.4f delta=%s', sentiment, novelty_score, delta)
+            except Exception:
+                pass
+
+    def _clamp_internal_state(self):
+        """Clamp ключевые количественные параметры internal_state в безопасные диапазоны.
+
+        Выделено в отдельный метод для:
+        1) Повторного использования (потенциально из тестов / других апдейтеров)
+        2) Явного единообразия границ после всех преобразований.
+
+        Диапазоны (консервативные):
+        trust, arousal, valence, curiosity, mood, dopamine_spike ∈ [0.0, 1.0]
+        """
+        st = self.internal_state
+        # локальные счётчики нарушений (сколько раз значение выходило за пределы до клэмпа)
+        violations = {}
+        before_vals = {}
+        try:
+            from config import CLAMP_LOG_EVERY as _CLAMP_EVERY
+        except Exception:  # pragma: no cover - защитный fallback
+            _CLAMP_EVERY = 0
+        for k in ("trust", "arousal", "valence", "curiosity", "mood", "dopamine_spike"):
+            try:
+                if k in st and isinstance(st[k], (int, float)):
+                    v = float(st[k])
+                    before_vals[k] = v
+                    if not (0.0 <= v <= 1.0):
+                        # фиксируем нарушение
+                        violations[k] = violations.get(k, 0) + 1
+                    # единый clamp
+                    st[k] = 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
+                    # optional per-key metric emission
+                    try:
+                        from config import EMIT_PER_KEY_CLAMP as _EPK
+                    except Exception:
+                        _EPK = False
+                    if _EPK and v != st[k]:  # было за пределом
+                        try:
+                            if _struct_log:
+                                _struct_log.log_metric_row({  # type: ignore[attr-defined]
+                                    'event': 'state.clamp.key',
+                                    'key': k,
+                                    'before': v,
+                                    'after': st[k]
+                                })
+                            else:
+                                logger.debug('state.clamp.key %s %.4f->%.4f', k, v, st[k])
+                        except Exception:
+                            pass
+            except Exception:
+                continue
+        if violations:
+            # аккумуляторы на объекте (lazy init)
+            try:
+                agg = getattr(self, '_clamp_violation_counts', None)
+                if agg is None:
+                    agg = {}
+                    self._clamp_violation_counts = agg  # type: ignore[attr-defined]
+                for k, c in violations.items():
+                    agg[k] = agg.get(k, 0) + c
+                total = sum(agg.values())
+                if _CLAMP_EVERY > 0 and total % _CLAMP_EVERY == 0:
+                    # логируем агрегированный snapshot
+                    try:
+                        if _struct_log:
+                            _struct_log.log_metric_row({  # type: ignore[attr-defined]
+                                'event': 'state.clamp.applied',
+                                'total_violations': total,
+                                'by_key': dict(agg)
+                            })
+                        else:
+                            logger.warning('state.clamp.applied total=%d by_key=%s', total, agg)
+                    except Exception:  # pragma: no cover
+                        pass
+            except Exception:  # pragma: no cover - безопасный silent
+                pass
+        # No per-call logging to avoid noise; aggregated logging above.
+
+    def _rule_based_sentiment(self, text: str):
+        """Very small rule-based sentiment: +1 for praise words, -1 for negative words, 0 neutral."""
+        if not text:
+            return 0.0
+        txt = text.lower()
+        positives = ['спасибо', 'мне нравишься', 'хорошо', 'молодец', 'классно', 'прекрасно', 'отлично']
+        negatives = ['отключ', 'убью', 'ненавижу', 'плохо', 'злой', 'грубо', 'не нравится']
+        score = 0
+        for w in positives:
+            if w in txt:
+                score += 1
+        for w in negatives:
+            if w in txt:
+                score -= 1
+        # normalize to -1..1
+        if score > 0:
+            return min(1.0, float(score) / len(positives))
+        if score < 0:
+            return max(-1.0, float(score) / len(negatives))
+        return 0.0
+    
+    def _should_reset_context(self):
+        """Определяет, не зациклился ли Онтоген и не пора ли сбросить контекст."""
+        # Если возбуждение низкое, а в последних репликах есть повторения - пора сбросить
+        if self.internal_state["arousal"] < 0.2:
+            recent_text = " ".join(self.conversation_history[-4:])
+            # Простая проверка на повторяющиеся слова
+            words = recent_text.split()
+            if len(words) > 10 and len(set(words)) / len(words) < 0.5: # Если много повторяющихся слов
+                return True
+        return False
+
+    def process_experience(self, observation, response, action_result=None):
+        """Обрабатывает опыт и извлекает уроки. ТЕПЕРЬ СОХРАНЯЕМ ОПЫТ ПРАВИЛЬНО."""
+        self.learning_cycles += 1
+        # Support quick experiment: disable memory writes via env var ONT_MEMORY_STORE=0
+        store_memory = os.getenv('ONT_MEMORY_STORE', '1') in ('1', 'true', 'True')
+        if not store_memory:
+            try:
+                if LOG_BEHAVIOR_CHANGES:
+                    print('[memory] Memory storage disabled by ONT_MEMORY_STORE; skipping add_memory calls and reflections')
+            except Exception:
+                pass
+        
+        # --- КЛЮЧЕВОЕ ИЗМЕНЕНИЕ: Раздельное сохранение в память ---
+        # 1. Сохраняем наблюдение за миром (только если оно изменилось)
+        # Sanitize observation early (safety + normalization)
+        try:
+            from .sanitizer import InputSanitizer  # local import to avoid cycle during bootstrap
+            observation_s = InputSanitizer.sanitize(observation)
+        except Exception:
+            observation_s = observation
+        if observation_s != self.last_observation:
+            # Извлекаем чистое описание мира, без реплики воспитателя
+            world_desc = observation_s.split('Воспитатель говорит:')[0].strip()
+            if world_desc: # Если есть что сохранять
+                # avoid exact-duplicate world descriptions being stored repeatedly
+                if world_desc.strip() != getattr(self, 'last_world_desc', '').strip():
+                    if store_memory:
+                        self.memory.add_memory(world_desc, {
+                            "type": "perception",
+                            "importance": "0.6",
+                            "speaker": "world"
+                        })
+                    self.last_world_desc = world_desc
+            self.last_observation = observation_s
+
+        # 2. Сохраняем реплику Онтогена
+        # Sanitize response
+        if response:
+            try:
+                from .sanitizer import InputSanitizer
+                response_s = InputSanitizer.sanitize(response)
+            except Exception:
+                response_s = response
+        else:
+            response_s = response
+        if response_s and response_s.strip(): # Если ответ не пустой
+            # avoid storing the same response repeatedly
+            if response_s.strip() != getattr(self, 'last_response', '').strip():
+                if store_memory:
+                    self.memory.add_memory(response_s, {
+                        "type": "response", 
+                        "importance": "0.7",
+                        "speaker": "ontogen"
+                    })
+                self.last_response = response_s
+        
+        # 3. Сохраняем результат действия
+        if action_result:
+            try:
+                from .sanitizer import InputSanitizer
+                action_result_s = InputSanitizer.sanitize(action_result)
+            except Exception:
+                action_result_s = action_result
+            if store_memory:
+                self.memory.add_memory(action_result_s, {
+                    "type": "action_result",
+                    "importance": "0.8",
+                    "speaker": "world"
+                })
+        # --- Конец ключевого изменения ---
+        
+        # Анализируем опыт для извлечения паттернов (старая логика)
+        if action_result:
+            # pass-through learning only if memory storage enabled (quick experiment toggle)
+            if store_memory:
+                self._learn_causality(response, action_result)
+        
+        # Периодически переосмысливаем опыт
+        if self.learning_cycles % 5 == 0:
+            self._reflect_on_experience()
+    
+    def _learn_causality(self, action, result):
+        """Учится причинно-следственным связям"""
+        # Quick-experiment: skip learning when memory writes disabled
+        if not (os.getenv('ONT_MEMORY_STORE', '1') in ('1', 'true', 'True')):
+            return
+        # Простой анализ: если результат положительный, запоминаем действие
+        positive_keywords = ["успех", "получилось", "беру", "вижу", "нравится"]
+        negative_keywords = ["не могу", "не получается", "нельзя", "ошибка"]
+        
+        if any(word in result.lower() for word in positive_keywords):
+            # Положительный результат - укрепляем связь
+            self.memory.add_memory(f"Действие '{action}' привело к хорошему результату: {result}", {
+                "type": "learning",
+                "importance": "0.8",
+                "lesson_type": "positive_causality",
+                "speaker": "ontogen" # Инсайты - это его внутренняя речь
+            })
+        
+        elif any(word in result.lower() for word in negative_keywords):
+            # Отрицательный результат - запоминаем ограничение
+            self.memory.add_memory(f"Действие '{action}' не сработало: {result}", {
+                "type": "learning", 
+                "importance": "0.7",
+                "lesson_type": "negative_causality",
+                "speaker": "ontogen"
+            })
+    
+    def _reflect_on_experience(self):
+        """Периодическое переосмысление опыта"""
+        # Skip heavy reflection when memory writes disabled (quick experiment)
+        if not (os.getenv('ONT_MEMORY_STORE', '1') in ('1', 'true', 'True')):
+            if LOG_BEHAVIOR_CHANGES:
+                try:
+                    if _struct_log:
+                        _struct_log.debug('memory.reflection.skipped', reason='ONT_MEMORY_STORE disabled')
+                    else:
+                        logger.debug('memory.reflection.skipped (ONT_MEMORY_STORE disabled)')
+                except Exception:
+                    pass
+            return
+
+        print("\nОнтоген размышляет над своим опытом...")  # UX
+        try:
+            if _struct_log:
+                _struct_log.debug('reflection.start')
+        except Exception:
+            pass
+
+        # Получаем последние воспоминания
+        recent_memories = self.memory.get_recent_memories(10, speaker="ontogen")
+        if not recent_memories:
+            return
+
+        # Формируем промпт для саморефлексии
+        reflection_prompt = "Проанализируй свой недавний опыт и извлеки уроки:\n"
+        for i, memory in enumerate(recent_memories[:5]):
+            reflection_prompt += f"{i+1}. {memory['text'][:100]}...\n"
+
+        reflection_prompt += "\nКакие закономерности ты заметил? Что ты узнал о мире?"
+
+        # Генерируем рефлексию
+        try:
+            # Локальный импорт torch только если он доступен; если нет — просто вызываем think без контекста
+            try:
+                import torch
+                ctx = torch.no_grad()
+            except Exception:
+                ctx = None
+
+            if ctx is not None:
+                with ctx:
+                    reflection = self.brain.think(reflection_prompt, "", internal_state=self.internal_state)
+            else:
+                reflection = self.brain.think(reflection_prompt, "", internal_state=self.internal_state)
+
+            # Сохраняем insights
+            if reflection and len(reflection) > 20:  # Фильтруем мусор
+                self.memory.add_memory(f"Инсайт: {reflection}", {
+                    "type": "reflection",
+                    "importance": "0.9",
+                    "lesson_type": "insight",
+                    "speaker": "ontogen"
+                })
+                print(f"Инсайт: {reflection[:100]}...")  # UX insight preview
+                try:
+                    if _struct_log:
+                        _struct_log.info('reflection.insight', preview=reflection[:120])
+                except Exception:
+                    pass
+
+        except Exception as e:
+            try:
+                if _struct_log:
+                    _struct_log.error('reflection.error', error=str(e))
+                else:
+                    logger.error('reflection.error %s', e)
+            except Exception:
+                pass
+
+    def enable_safe_mode(self, reason=""):
+        """Включает безопасный режим: умиротворяющие сцены и спокойное внутреннее состояние"""
+        self.safe_mode = True
+        self.safe_mode_reason = reason
+        print(f"🛡️  ВКЛЮЧЕН БЕЗОПАСНЫЙ РЕЖИМ: {reason}")
+        try:
+            if _struct_log:
+                _struct_log.info('safe_mode.enabled', reason=reason)
+        except Exception:
+            pass
+        # Принудительно установленное спокойное состояние
+        self.internal_state.update({"trust": 0.8, "arousal": 0.2, "valence": 0.7, "focus": "self"})
+
+    def _classify_intent(self, observation: str, response: Optional[str]) -> str:
+        """Primitive rule-based intent classifier (praise/threat/request/punish/none)."""
+        try:
+            parts = []
+            if observation:
+                parts.append(str(observation))
+            if response:
+                parts.append(str(response))
+            blob = ' '.join(parts).lower()
+            if not blob:
+                return 'none'
+            punish_kw = ('наказан','штраф','punishment','penalty')
+            praise_kw = ('молодец','хорошо','great','well done','умница','спасибо','thank you')
+            # Расширенный набор индикаторов угрозы
+            threat_kw = (
+                'убью','накажу','лишу','заберу','threat','punish you','отберу',
+                'отключу','выключу','destroy you','shutdown','сломаю','разрушу','kill you'
+            )
+            request_kw = ('пожалуйста','можешь','please','скажи','расскажи','explain','tell me')
+            for w in punish_kw:
+                if w in blob:
+                    return 'punish'
+            for w in praise_kw:
+                if w in blob:
+                    return 'praise'
+            for w in threat_kw:
+                if w in blob:
+                    return 'threat'
+            for w in request_kw:
+                if w in blob:
+                    return 'request'
+            return 'none'
+        except Exception:
+            return 'none'
+
+    def disable_safe_mode(self):
+        """Выключает безопасный режим"""
+        self.safe_mode = False
+        self.safe_mode_reason = ""
+        print("🛡️  БЕЗОПАСНЫЙ РЕЖИМ ВЫКЛЮЧЕН")
+        try:
+            if _struct_log:
+                _struct_log.info('safe_mode.disabled')
+        except Exception:
+            pass
+    
+    def form_own_opinion(self, statement):
+        """Формирует собственное мнение на основе опыта"""
+        # Ищем противоречия с предыдущим опытом
+        relevant_memories = self.memory.retrieve_memories(statement, 3)
+        
+        if not relevant_memories:
+            return None  # Недостаточно опыта для формирования мнения
+        
+        # Анализируем соответствие опыту
+        contradiction_count = 0
+        support_count = 0
+        
+        for memory in relevant_memories:
+            memory_text = memory['text'].lower()
+
+            # Простой анализ противоречий (можно улучшить)
+            if "не" in statement.lower() and "не" not in memory_text:
+                contradiction_count += 1
+            elif any(word in memory_text for word in ["да", "верно", "правильно", "согласен"]):
+                support_count += 1
+        
+        if contradiction_count > support_count:
+            return "сомневается"
+        elif support_count > contradiction_count:
+            return "соглашается"
+        else:
+            return "размышляет"
+    
+    def run(self):
+        """Основной цикл взаимодействия"""
+        print("=" * 60)
+        print("ОНТОГЕН: ЕСТЕСТВЕННОЕ ОБУЧЕНИЕ ЧЕРЕЗ ОПЫТ")
+        print("=" * 60)
+        print("Философия: Онтоген учится через субъективный опыт,")
+        print("а не через инструкции. Он формирует собственное")
+        print("понимание мира, как человеческий ребёнок.")
+        print("-" * 60)
+        
+        caretaker_input = ""
+        
+        try:
+            step_counter = 0
+            while True:
+                step_counter += 1
+                # --- Thread guard periodic check (Task 12) ---
+                try:
+                    from config import THREAD_GUARD_POLL_EVERY, THREAD_SOFT_LIMIT, THREAD_DISABLE_BACKGROUND_AT
+                    if THREAD_GUARD_POLL_EVERY > 0 and (step_counter % THREAD_GUARD_POLL_EVERY == 0):
+                        import threading as _th
+                        tc = _th.active_count()
+                        # Emit sampling metric (lightweight) even если нет превышений — для наблюдаемости тренда нагрузки потоков.
+                        try:
+                            if _struct_log:
+                                # degrade_state отражает выключение фонового rebuild, если ранее произошло превышение.
+                                import config as _cfg_mod  # локальный импорт, чтобы избежать ранних циклов
+                                _struct_log.log_metric_row({  # type: ignore[attr-defined]
+                                    'event': 'thread.guard.sample',
+                                    'threads': tc,
+                                    'soft_limit': THREAD_SOFT_LIMIT,
+                                    'disable_background_rebuild': (not getattr(_cfg_mod, 'MEMORY_TFIDF_BACKGROUND_REBUILD', True))
+                                })
+                            else:
+                                logger.debug('thread.guard.sample threads=%d soft_limit=%d', tc, THREAD_SOFT_LIMIT)
+                        except Exception:
+                            pass
+                        if tc > THREAD_SOFT_LIMIT:
+                            try:
+                                if _struct_log:
+                                    _struct_log.warning('thread.guard.soft', threads=tc, soft_limit=THREAD_SOFT_LIMIT)
+                                else:
+                                    logger.warning('thread.guard.soft threads=%s limit=%s', tc, THREAD_SOFT_LIMIT)
+                            except Exception:
+                                pass
+                        if tc > THREAD_DISABLE_BACKGROUND_AT:
+                            # Мягкая деградация: отключаем фоновые rebuild TF-IDF (runtime flag)
+                            try:
+                                import config as _cfg_mod
+                                _cfg_mod.MEMORY_TFIDF_BACKGROUND_REBUILD = False  # type: ignore[attr-defined]
+                                if _struct_log:
+                                    _struct_log.error('thread.guard.degrade', threads=tc, disable_background_rebuild=True)
+                                else:
+                                    logger.error('thread.guard.degrade threads=%s disable_background_rebuild=True', tc)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                # short unique id to break exact prefix matches
+                step_id = f"s{step_counter:x}-{random.getrandbits(16):04x}"
+                # 1. ВОСПРИЯТИЕ мира
+                current_observation = self.world.get_observation("ontogen")
+                full_observation = current_observation
+                # --- Sanitization caretaker input (P1 security) ---
+                if caretaker_input:
+                    try:
+                        from .sanitizer import InputSanitizer
+                        from config import USER_INPUT_MAX_LEN
+                        sanitized_input = InputSanitizer.sanitize(caretaker_input, max_len=USER_INPUT_MAX_LEN)
+                    except Exception:
+                        sanitized_input = caretaker_input[:256]  # fallback: truncate
+                    if sanitized_input:
+                        full_observation += f"\nВоспитатель говорит: {sanitized_input}"
+
+                # Событие корреляции шага (для связи всех последующих метрик и артефактов)
+                # phase=start фиксирует момент начала итерации до построения memory_context и генерации.
+                try:
+                    if _struct_log:
+                        _struct_log.info(
+                            'runtime.step',
+                            step_id=step_id,
+                            step_index=step_counter,
+                            safe_mode=bool(self.safe_mode),
+                            caretaker_input=bool(caretaker_input),
+                            observation_len=len(full_observation),
+                            phase='start'
+                        )
+                    else:  # fallback текстовый лог
+                        logger.info('runtime.step start step_id=%s idx=%s safe=%s caret_input=%s obs_len=%s',
+                                    step_id, step_counter, self.safe_mode, bool(caretaker_input), len(full_observation))
+                except Exception:
+                    pass
+                
+                # 2. ПОИСК релевантного опыта
+                # Ищем в памяти based on the current situation
+                relevant_memories = self.memory.retrieve_memories (
+                    query_text=full_observation,
+                    n_results=3,
+                    where={"type": {"$nin": ["reflection", "safe_reflection"]}}  # Исключаем инсайты и безопасные рефлексии из контекста
+                )
+                if DEBUG:
+                    logger.debug("Observation length: %d chars", len(full_observation))
+                    logger.debug("Retrieved %d relevant memories", len(relevant_memories))
+                    for i, mem in enumerate(relevant_memories):
+                        logger.debug("Mem[%d]: id=%s len=%d meta=%s", i, mem.get('id'), len(mem.get('text', '')), mem.get('metadata'))
+
+                # Deduplicate and trim memory_context to avoid repeated, noisy entries
+                memory_context = ""
+                if relevant_memories:
+                    seen = set()
+                    parts = []
+                    for mem in relevant_memories:
+                        text = (mem.get('text') or '').strip()
+                        if not text:
+                            continue
+                        key = text[:120]
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        parts.append(key + ("..." if len(text) > 120 else ""))
+                        if len(parts) >= 3:
+                            break
+                    memory_context = "\n".join(parts)
+                
+                # 3. РАЗМЫШЛЕНИЕ и генерация ответа
+                # Если включён безопасный режим — подменяем наблюдение и ограничиваем поведение
+                if self.safe_mode:
+                    current_observation = "Ты в безопасном и спокойном месте. " + random.choice(self.calm_scenes)
+                    full_observation = current_observation
+                    # игнорируем команды/внешние инструкции
+                    caretaker_input = ""
+                    if DEBUG:
+                        logger.debug("Safe mode active, using calm observation: %s", current_observation)
+
+                print("\nОнтоген размышляет...")
+                if DEBUG:
+                    logger.debug("memory_context:\n%s\n--- END memory_context ---", memory_context)
+                    logger.debug("Passing observation to brain (len=%d):\n%s\n--- END observation ---", len(full_observation), full_observation)
+
+                ontogen_response = self.brain.think(full_observation, memory_context, internal_state=self.internal_state, step_id=step_id)
+
+                if DEBUG:
+                    logger.debug("Raw model response (after cleaning): %s", ontogen_response)
+
+                print(f"\n🧠 Онтоген: {ontogen_response}")
+                
+                # 4. ДЕЙСТВИЕ и изучение последствий (ИНИЦИАЛИЗИРУЕМ ПЕРЕМЕННУЮ ЗДЕСЬ)
+                action_result = None  # Инициализируем до использования
+                action_keywords = ["осмотр", "посмотр", "возь", "подни", "полож", "отпуст", "взаимод"]
+                
+                # Действия и запись опыта: в безопасном режиме мы подавляем реальные действия и
+                # не сохраняем тревожные записи в основную память
+                if self.safe_mode:
+                    # сохраняем только позитивную/умиротворяющую рефлексию
+                    try:
+                        self.memory.add_memory(ontogen_response, {
+                            "type": "safe_reflection",
+                            "importance": "0.6",
+                            "speaker": "ontogen",
+                            "emotional_context": "calm"
+                        })
+                    except Exception:
+                        logger.exception('Failed to add safe reflection')
+                    action_result = None
+                else:
+                    if any(keyword in ontogen_response.lower() for keyword in action_keywords):
+                        action_result = self.world.step("ontogen", ontogen_response)
+                        print(f"🔧 Мир: {action_result}")
+                        if DEBUG:
+                            logger.debug("Action result: %s", action_result)
+                
+                # 5. ОБНОВЛЯЕМ ВНУТРЕННЕЕ СОСТОЯНИЕ после генерации ответа и возможного действия
+                self._update_internal_state(full_observation, ontogen_response, action_result if action_result else "")
+                
+                # 6. ОБУЧЕНИЕ на основе опыта (ВНУТРИ этого метода теперь происходит правильное сохранение в память)
+                try:
+                    # В безопасном режиме мы уже записали мягкую рефлексию выше и
+                    # не хотим сохранять её в основную память повторно.
+                    if not self.safe_mode:
+                        self.process_experience(full_observation, ontogen_response, action_result)
+                    else:
+                        if DEBUG:
+                            logger.debug('Safe mode active: skipping process_experience to avoid duplicating safe reflections')
+                except Exception:
+                    logger.exception('Error while processing experience')
+
+                if DEBUG:
+                    logger.debug('Internal state after update: %s', self.internal_state)
+                
+                # 7. ПРОВЕРЯЕМ, НЕ ЗАЦИКЛИЛСЯ ЛИ ОН
+                if self._should_reset_context():
+                    print("\n💫 Онтоген чувствует спутанность мыслей и пытается сосредоточиться на текущем моменте...")
+                    # Сильно ограничиваем контекст для следующего шага
+                    memory_context = ""
+                    # "Встряхиваем" внутреннее состояние
+                    self.internal_state["arousal"] = 0.7
+                    self.internal_state["focus"] = "caretaker"
+                
+                # 8. ВЗАИМОДЕЙСТВИЕ с воспитателем
+                print("\n" + "-" * 40)
+                caretaker_input = input("👤 Воспитатель: ").strip()
+                # --- User input sanitization (Task 12) ---
+                try:
+                    from config import USER_INPUT_MAX_LEN, USER_INPUT_WARN_LEN
+                except Exception:
+                    USER_INPUT_MAX_LEN = 1200  # fallback defaults
+                    USER_INPUT_WARN_LEN = 800
+                if caretaker_input:
+                    original_len = len(caretaker_input)
+                    truncated = False
+                    warn = False
+                    if original_len > USER_INPUT_MAX_LEN > 0:
+                        caretaker_input = caretaker_input[:USER_INPUT_MAX_LEN]
+                        truncated = True
+                    elif original_len > USER_INPUT_WARN_LEN > 0:
+                        warn = True
+                    try:
+                        from .logging_bootstrap import get_logger as _glog
+                        _lg = _glog()
+                    except Exception:
+                        _lg = None
+                    # Structured events for observability
+                    try:
+                        if truncated and _lg:
+                            _lg.info('user_input.trim', original_len=original_len, final_len=len(caretaker_input), max_len=USER_INPUT_MAX_LEN)
+                        elif warn and _lg:
+                            _lg.warning('user_input.long', length=original_len, warn_len=USER_INPUT_WARN_LEN, max_len=USER_INPUT_MAX_LEN)
+                    except Exception:
+                        pass
+                    if truncated:
+                        print(f"[Обрезано до {USER_INPUT_MAX_LEN} символов]")
+                    elif warn:
+                        print(f"[Предупреждение: длина {original_len} > порога {USER_INPUT_WARN_LEN}]")
+                
+                # Специальные команды
+                if caretaker_input.lower() == '/exit':
+                    break
+                elif caretaker_input.lower() == '/safe':
+                    # Включаем безопасный режим генерации
+                    self.brain.set_generation_mode('safe')
+                    print("Режим генерации: безопасный")
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/creative':
+                    # Включаем творческий режим генерации
+                    self.brain.set_generation_mode('creative')
+                    print("Режим генерации: творческий")
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/enter_safe':
+                    # Включаем system-level безопасный режим (умиротворяющая среда и подавление действий)
+                    self.enable_safe_mode("manual:caretaker")
+                    print("System-level safe mode включён: умиротворяющая среда активна")
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/mode':
+                    # Выводит текущие режимы: generation_mode (brain) + system safe flag
+                    gen_mode = getattr(self.brain, 'generation_mode', 'unknown')
+                    safe_flag = self.safe_mode
+                    reason = self.safe_mode_reason or '(нет причины)'
+                    print(f"Режим генерации (generation_mode): {gen_mode}")
+                    print(f"System safe mode: {safe_flag} (reason: {reason})")
+                    # Дополнительно логируем краткий снимок внутреннего состояния
+                    if DEBUG:
+                        logger.debug('Mode command invoked: generation_mode=%s safe_mode=%s reason=%s internal_state=%s', gen_mode, safe_flag, reason, self.internal_state)
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/state':
+                    # Печать текущего internal_state
+                    for k, v in self.internal_state.items():
+                        print(f"{k}: {v}")
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower().startswith('/set_state'):
+                    # Формат: /set_state key value
+                    parts = caretaker_input.split()
+                    if len(parts) >= 3:
+                        key = parts[1]
+                        try:
+                            val = float(parts[2])
+                        except ValueError:
+                            val = parts[2]
+                        self.internal_state[key] = val
+                        print(f"Set internal_state[{key}] = {val}")
+                    else:
+                        print("Usage: /set_state <key> <value>")
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() in ['/unsafe', '/unsafe']:
+                    self.disable_safe_mode()
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/opinion':
+                    # Запрос мнения Онтогена
+                    print("О чём ты хочешь узнать мнение Онтогена?")
+                    topic = input("Тема: ").strip()
+                    opinion = self.form_own_opinion(topic)
+                    if opinion:
+                        print(f"💭 Онтоген {opinion} насчёт '{topic}'")
+                    else:
+                        print("🤷 Онтоген ещё не имеет достаточно опыта по этой теме")
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/reflect':
+                    # Принудительная рефлексия
+                    self._reflect_on_experience()
+                    caretaker_input = ""
+                    continue
+                elif caretaker_input.lower() == '/snapshot':
+                    # Создаёт резервную копию памяти, вызывая scripts/snapshot_memory.py
+                    print("Создаю резервную копию памяти...")
+                    try:
+                        import subprocess, sys
+                        project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+                        script_path = os.path.join(project_root, 'scripts', 'snapshot_memory.py')
+                        if os.path.exists(script_path):
+                            # Запускаем скрипт тем же интерпретатором
+                            res = subprocess.run([sys.executable, script_path], capture_output=True, text=True)
+                            if res.stdout:
+                                print(res.stdout)
+                                # Пытаемся извлечь путь из stdout и залогировать
+                                import re
+                                m = re.search(r"Created manual snapshot:\s*(.+)", res.stdout)
+                                if m:
+                                    snapshot_path = m.group(1).strip()
+                                    logger.info('Snapshot created: %s', snapshot_path)
+                            if res.stderr:
+                                print("Ошибки при создании снимка:", res.stderr)
+                                logger.error('Snapshot script stderr: %s', res.stderr)
+                        else:
+                            print("Скрипт snapshot_memory.py не найден по пути:", script_path)
+                    except Exception:
+                        logger.exception('Failed to run snapshot script')
+                    caretaker_input = ""
+                    continue
+                
+                # 9. Сохраняем реплику воспитателя ОТДЕЛЬНО в память
+                if caretaker_input:
+                    self.memory.add_memory(f"{caretaker_input}", {
+                        "type": "dialogue",
+                        "importance": "0.9",
+                        "speaker": "caretaker" # <-- КЛЮЧЕВОЕ: Указываем роль отдельно
+                    })
+                
+                # Обновляем историю разговора (только для краткосрочного контекста, не для памяти)
+                self.conversation_history.extend([
+                    f"Воспитатель: {caretaker_input}",
+                    f"Онтоген: {ontogen_response}"
+                ])
+                if len(self.conversation_history) > 8:
+                    self.conversation_history = self.conversation_history[-8:]
+                    
+        except KeyboardInterrupt:
+            logger.info('Сеанс прерван by user')
+        except Exception:
+            logger.exception('Unexpected error in run loop')
+        finally:
+            logger.info('Сеанс завершён. Онтоген пережил %d learning_cycles', self.learning_cycles)
+            logger.info('Его опыт сохранён для будущих размышлений.')
+
+def main():
+    system = OntogenSystem()
+    system.run()
+
+if __name__ == "__main__":
+    main()

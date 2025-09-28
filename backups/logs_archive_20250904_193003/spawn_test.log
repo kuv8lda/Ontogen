@@ -1,0 +1,36 @@
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:320: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  ts = datetime.utcnow().strftime('%Y%m%d_%H%M%S')
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:173: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  now_ts = datetime.utcnow().isoformat()
+[PersistentRunner] Starting at 2025-09-04T13:01:57.100953 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:173: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  now_ts = datetime.utcnow().isoformat()
+[PersistentRunner] Starting at 2025-09-04T13:03:42.903811 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:173: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  now_ts = datetime.utcnow().isoformat()
+[PersistentRunner] Starting at 2025-09-04T13:05:15.379349 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:173: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  now_ts = datetime.utcnow().isoformat()
+[PersistentRunner] Starting at 2025-09-04T13:06:31.599313 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+[PersistentRunner] Starting at 2025-09-04T13:09:20.710828+00:00 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+[PersistentRunner] Starting at 2025-09-04T13:09:47.381192+00:00 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load

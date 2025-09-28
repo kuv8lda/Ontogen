@@ -1,0 +1,491 @@
+"""Persistent helper process for Saiga (llama_cpp).
+
+Usage:
+  python src/core/saiga_persistent_runner.py --port 5005 --log logs/saiga_persistent.log [--model path] [--dry]
+
+Behavior:
+ - If --model is provided (path), attempts to load llama_cpp.Llama(model_path=...)
+ - Redirects stdout/stderr to the specified log file so native prints go there.
+ - Listens on localhost TCP port for simple JSON commands. Each command is a JSON
+   object followed by a newline. Supported commands:
+     {"cmd":"generate", "prompt": "...", "gen_kwargs": {...}, "id": "optional"}
+     {"cmd":"ping"}
+     {"cmd":"shutdown"}
+ - For generate: calls model.generate (if available) and writes repr(out) and a short marker
+   back to the client as a JSON response line.
+ - Dry-run mode simulates generate without loading the model (fast, for testing).
+
+This file is intentionally minimal and robust for Windows. It avoids advanced IPC
+and uses TCP loopback to be cross-platform.
+"""
+from __future__ import annotations
+import argparse
+import json
+import socket
+import threading
+import sys
+import os
+import time
+import traceback
+from .logging_bootstrap import get_logger
+from datetime import datetime, timezone
+from typing import Any
+
+BUFFER_SIZE = 65536
+
+
+def _safe_c_redirect(log_path: str):
+    try:
+        if os.name != 'nt':
+            return False
+        import ctypes
+        libc = ctypes.CDLL('msvcrt')
+        try:
+            stdout_p = ctypes.c_void_p.in_dll(libc, 'stdout')
+            stderr_p = ctypes.c_void_p.in_dll(libc, 'stderr')
+        except Exception:
+            return False
+        libc.freopen(log_path.encode('utf-8'), b'a', stdout_p)
+        libc.freopen(log_path.encode('utf-8'), b'a', stderr_p)
+        return True
+    except Exception:
+        return False
+
+
+def redirect_stdout_to_file(log_path: str):
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    except Exception:
+        pass
+    f = open(log_path, 'a', encoding='utf-8', buffering=1)
+    try:
+        # Python-level
+        sys.stdout = f
+        sys.stderr = f
+        # OS-level
+        try:
+            fd = f.fileno()
+            os.dup2(fd, 1)
+            os.dup2(fd, 2)
+        except Exception:
+            pass
+        # C-level where possible
+        try:
+            _safe_c_redirect(log_path)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return f
+
+
+class PersistentRunner:
+    def __init__(self, model_path: str | None, port: int, log_path: str, dry: bool = False):
+        self.model_path = model_path
+        self.port = port
+        self.log_path = log_path
+        self.dry = dry
+        self._stop_event = threading.Event()
+        self._server = None
+        self._model = None
+        # Используем общий LoggingPort через bootstrap
+        self.logger = get_logger()
+
+    def load_model(self):
+        if self.dry:
+            self.logger.info('runner.model.skip', reason='dry', model_path=self.model_path)
+            return
+        try:
+            import importlib
+            _mod = importlib.import_module('llama_cpp')
+            Llama = getattr(_mod, 'Llama', None)
+            if Llama is None:
+                raise RuntimeError('llama_cpp.Llama not found')
+            self.logger.info('runner.model.loading', model_path=self.model_path)
+            self._model = Llama(model_path=self.model_path)
+            self.logger.info('runner.model.loaded', model_path=self.model_path)
+        except Exception as e:
+            self.logger.error('runner.model.load_fail', error=str(e), model_path=self.model_path)
+            try:
+                self.logger.info('runner.model.traceback', tb=traceback.format_exc()[:4000])
+            except Exception:
+                pass
+            self._model = None
+
+    def handle_generate(self, prompt: str, gen_kwargs: dict) -> dict:
+        res: dict[str, Any] = {'ok': False, 'repr': None, 'error': None}
+        try:
+            if self.dry or self._model is None:
+                tid = f"gen-{int(time.time()*1000)}"
+                log = getattr(self, 'logger', None)
+                # declare once to avoid redefinition type issues
+                result: dict[str, Any]
+                if self.dry:
+                    if log:
+                        try:
+                            log.info('runner.generate.dry', id=tid, prompt_len=len(prompt) if prompt else 0, gen_keys=list(gen_kwargs.keys()))
+                        except Exception:
+                            pass
+                    result = {'ok': True, 'id': tid, 'result': {'text': '<dry-run>'}}
+                else:
+                    if log:
+                        try:
+                            log.info('runner.generate.simulate', id=tid, prompt_len=len(prompt) if prompt else 0)
+                        except Exception:
+                            pass
+                    result = {'ok': True, 'id': tid, 'result': {'text': '<generated by runner>'}}
+                return result
+            else:
+                try:
+                    out = self._model.generate(prompt, **gen_kwargs)
+                except TypeError:
+                    import inspect
+                    sig = inspect.signature(self._model.generate)
+                    allowed = set(sig.parameters.keys())
+                    allowed.discard('self')
+                    filtered = {k: v for k, v in gen_kwargs.items() if k in allowed}
+                    out = self._model.generate(prompt, **filtered)
+            res['repr'] = repr(out)[:8000]
+            res['ok'] = True
+        except Exception as e:
+            res['error'] = str(e)
+            traceback.print_exc()
+        return res
+
+    def _tail_file(self, path: str, max_bytes: int = 20000) -> str:
+        try:
+            if not os.path.exists(path):
+                return ''
+            with open(path, 'rb') as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                to_read = min(size, max_bytes)
+                f.seek(size - to_read)
+                data = f.read()
+            return data.decode('utf-8', errors='replace')
+        except Exception:
+            return ''
+
+    def start(self):
+        # redirect stdout/stderr so native prints are captured into log_path
+        f = redirect_stdout_to_file(self.log_path)
+        now_ts = datetime.now(timezone.utc).isoformat()
+        self.logger.info('runner.start', ts=now_ts, port=self.port, dry=self.dry, log_path=self.log_path)
+        try:
+            self.load_model()
+        except Exception:
+            pass
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            srv.bind(('127.0.0.1', self.port))
+        except Exception as e:
+            self.logger.error('runner.bind.error', port=self.port, error=str(e))
+            try:
+                self.logger.info('runner.bind.traceback', tb=traceback.format_exc()[:4000])
+            except Exception:
+                pass
+            try:
+                try:
+                    f.flush()
+                except Exception:
+                    pass
+                try:
+                    f.close()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            return
+        srv.listen(4)
+        self._server = srv
+        # if a ready file path was provided (in main), write it to signal readiness
+        ready_file = getattr(self, '_ready_file', None)
+        if ready_file:
+            try:
+                os.makedirs(os.path.dirname(ready_file), exist_ok=True)
+            except Exception:
+                pass
+        # start optional HTTP health-check server on localhost if requested
+        health_server = None
+        health_thread = None
+        try:
+            hp = getattr(self, '_health_port', None)
+            if hp:
+                import http.server as _http_server
+                import socketserver as _socketserver
+
+                class _HealthHandler(_http_server.BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        if self.path != '/health':
+                            self.send_response(404)
+                            self.end_headers()
+                            return
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'application/json')
+                        self.end_headers()
+                        payload = json.dumps({'ok': True, 'time': datetime.now(timezone.utc).isoformat()})
+                        try:
+                            self.wfile.write(payload.encode('utf-8'))
+                        except Exception:
+                            pass
+
+                try:
+                    health_server = _socketserver.TCPServer(('127.0.0.1', int(hp)), _HealthHandler)
+                    health_server.allow_reuse_address = True
+                    def _serve_health():
+                        try:
+                            health_server.serve_forever()
+                        except Exception:
+                            pass
+                    health_thread = threading.Thread(target=_serve_health, daemon=True)
+                    health_thread.start()
+                except Exception:
+                    health_server = None
+                    health_thread = None
+        except Exception:
+            health_server = None
+            health_thread = None
+            try:
+                with open(ready_file, 'w', encoding='utf-8') as rf:
+                    rf.write(datetime.now(timezone.utc).isoformat())
+                    rf.flush()
+                    try:
+                        os.fsync(rf.fileno())
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        def serve_loop():
+            while not self._stop_event.is_set():
+                try:
+                    srv.settimeout(1.0)
+                    try:
+                        conn, addr = srv.accept()
+                    except socket.timeout:
+                        continue
+                    except Exception as e:
+                        self.logger.warning('runner.accept.error', error=str(e))
+                        continue
+                    # handle one connection at a time; ensure errors per-connection don't kill the server
+                    try:
+                        try:
+                            self.logger.info('runner.connection', addr=str(addr))
+                        except Exception:
+                            pass
+                        with conn:
+                            conn_file = conn.makefile('rwb')
+                            # read lines until connection closed
+                            while True:
+                                line = conn_file.readline()
+                                if not line:
+                                    break
+                                try:
+                                    j = json.loads(line.decode('utf-8', errors='replace'))
+                                except Exception:
+                                    # respond with error
+                                    resp = {'ok': False, 'error': 'invalid_json'}
+                                    try:
+                                        conn_file.write((json.dumps(resp) + '\n').encode('utf-8'))
+                                        conn_file.flush()
+                                    except Exception:
+                                        pass
+                                    continue
+                                cmd = j.get('cmd')
+                                if cmd == 'ping':
+                                    # use timezone-aware timestamp to avoid deprecation warnings
+                                    resp = {'ok': True, 'time': datetime.now(timezone.utc).isoformat()}
+                                    try:
+                                        conn_file.write((json.dumps(resp) + '\n').encode('utf-8'))
+                                        conn_file.flush()
+                                    except Exception:
+                                        pass
+                                    continue
+                                if cmd == 'shutdown':
+                                    resp = {'ok': True, 'shutting_down': True}
+                                    try:
+                                        conn_file.write((json.dumps(resp) + '\n').encode('utf-8'))
+                                        conn_file.flush()
+                                    except Exception:
+                                        pass
+                                    self._stop_event.set()
+                                    break
+                                if cmd == 'generate':
+                                    prompt = j.get('prompt', '')
+                                    gen_kwargs = j.get('gen_kwargs', {}) or {}
+                                    write_path = j.get('write_path')
+                                    stepid = j.get('id')
+                                    # echo marker to log for traceability
+                                    try:
+                                        self.logger.info('runner.generate.request', id=stepid, prompt_len=len(prompt), gen_keys=list(gen_kwargs.keys()))
+                                    except Exception:
+                                        pass
+                                    out = self.handle_generate(prompt, gen_kwargs)
+                                    # if caller provided a write_path, append a tail of our log there
+                                    if write_path:
+                                        try:
+                                            tail = self._tail_file(self.log_path)
+                                            with open(write_path, 'a', encoding='utf-8', errors='replace') as wf:
+                                                wf.write('\n--- PERSISTENT-TAIL START ---\n')
+                                                wf.write(tail)
+                                                wf.write('\n--- PERSISTENT-TAIL END ---\n')
+                                                try:
+                                                    wf.flush(); os.fsync(wf.fileno())
+                                                except Exception:
+                                                    pass
+                                        except Exception as e:
+                                            self.logger.warning('runner.generate.tail_write_fail', path=write_path, error=str(e))
+                                    try:
+                                        conn_file.write((json.dumps(out) + '\n').encode('utf-8'))
+                                        conn_file.flush()
+                                    except Exception as e:
+                                        self.logger.warning('runner.generate.response_send_fail', error=str(e))
+                                    continue
+                                else:
+                                    resp = {'ok': False, 'error': 'unknown_cmd'}
+                                    try:
+                                        conn_file.write((json.dumps(resp) + '\n').encode('utf-8'))
+                                        conn_file.flush()
+                                    except Exception:
+                                        pass
+                                    continue
+                    except Exception:
+                        try:
+                            self.logger.error('runner.connection.handler_error', tb=traceback.format_exc()[:4000])
+                        except Exception:
+                            pass
+                        # continue serving other clients even if this connection handler raised
+                        continue
+                except Exception:
+                    try:
+                        self.logger.error('runner.loop.error', tb=traceback.format_exc()[:4000])
+                    except Exception:
+                        pass
+                    time.sleep(0.1)
+            try:
+                srv.close()
+            except Exception:
+                pass
+            # shutdown health server if present
+            try:
+                if health_server:
+                    try:
+                        health_server.shutdown()
+                    except Exception:
+                        pass
+                    try:
+                        health_server.server_close()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                f.flush()
+                f.close()
+            except Exception:
+                pass
+            # remove ready file if present
+            try:
+                ready_file = getattr(self, '_ready_file', None)
+                if ready_file and os.path.exists(ready_file):
+                    try:
+                        os.remove(ready_file)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                self.logger.info('runner.stopped')
+            except Exception:
+                pass
+
+        t = threading.Thread(target=serve_loop, daemon=True)
+        t.start()
+        try:
+            while not self._stop_event.is_set():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            self._stop_event.set()
+        except Exception:
+            try:
+                self.logger.error('runner.mainloop.error', tb=traceback.format_exc()[:4000])
+            except Exception:
+                pass
+            self._stop_event.set()
+        t.join(timeout=5)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--model', default=None, help='Path to model file (optional)')
+    parser.add_argument('--port', type=int, default=None, help='TCP port to listen on (localhost). If not provided, reads PERSISTENT_HELPER_PORT env or 5005')
+    parser.add_argument('--log', default=None, help='Path to persistent log file')
+    parser.add_argument('--ready-file', default=None, help='Path to write when helper is ready')
+    parser.add_argument('--health-port', type=int, default=None, help='Port for HTTP health-check endpoint (optional)')
+    parser.add_argument('--dry', action='store_true', help='Dry run (do not load model)')
+    args = parser.parse_args(argv)
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+    logs_dir = os.path.join(repo_root, 'logs')
+    if args.log:
+        log_path = args.log
+    else:
+        # Prefer timezone-aware now; avoid deprecated utcnow
+        ts = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
+        log_path = os.path.join(logs_dir, f'saiga_persistent_{ts}.log')
+
+    # Determine effective port: CLI arg > env var > default 5005
+    eff_port = None
+    if args.port is not None:
+        eff_port = int(args.port)
+    else:
+        try:
+            eff_port = int(os.environ.get('PERSISTENT_HELPER_PORT')) if os.environ.get('PERSISTENT_HELPER_PORT') else 5005
+        except Exception:
+            eff_port = 5005
+
+    try:
+        runner = PersistentRunner(model_path=args.model, port=eff_port, log_path=log_path, dry=args.dry)
+        # if caller requested a ready file, expose it on the runner instance
+        ready_file = args.ready_file or os.environ.get('PERSISTENT_HELPER_READY_FILE')
+        runner._ready_file = ready_file
+        # determine health port: CLI arg > env var > default eff_port + 1
+        try:
+            env_hp = int(os.environ.get('PERSISTENT_HELPER_HEALTH_PORT')) if os.environ.get('PERSISTENT_HELPER_HEALTH_PORT') else None
+        except Exception:
+            env_hp = None
+        if args.health_port is not None:
+            runner._health_port = int(args.health_port)
+        elif env_hp is not None:
+            runner._health_port = env_hp
+        else:
+            try:
+                runner._health_port = int(eff_port) + 1
+            except Exception:
+                runner._health_port = None
+        runner.start()
+    except Exception:
+        # Attempt to write the traceback to the persistent log path immediately so spawners
+        # and supervisors can see the early startup error even if stdout/stderr weren't
+        # fully redirected yet.
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, 'a', encoding='utf-8', buffering=1) as ef:
+                ef.write('\n--- EARLY STARTUP ERROR ---\n')
+                ef.write(traceback.format_exc())
+                ef.write('\n--- END ERROR ---\n')
+                try:
+                    ef.flush(); os.fsync(ef.fileno())
+                except Exception:
+                    pass
+        except Exception:
+            # best-effort only
+            pass
+        # re-raise so callers / CI can detect failure
+        raise
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,9 @@
+
+--- PERSISTENT-TAIL START ---
+[PersistentRunner] Starting at 2025-09-04T14:27:40.501486+00:00 port=5672 dry=True
+[PersistentRunner] Dry mode - skipping model load
+[PersistentRunner] connection from ('127.0.0.1', 51563)
+[PersistentRunner] connection from ('127.0.0.1', 51564)
+[PersistentRunner] generate id=None prompt_len=5 gen_kwargs=[]
+
+--- PERSISTENT-TAIL END ---

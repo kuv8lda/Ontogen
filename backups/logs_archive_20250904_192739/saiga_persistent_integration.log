@@ -1,0 +1,105 @@
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:150: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T04:10:17.460514 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:187: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=inttest1 prompt_len=230 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T11:55:25.248973 port=5006 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T11:56:08.593463 port=5006 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T11:57:42.955409 port=5006 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T11:58:49.179164 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:195: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T11:59:53.106991 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:195: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+Traceback (most recent call last):
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py", line 114, in handle_generate
+    self.logger.info(f"[PersistentRunner] Dry generate id={tid} prompt_len={len(prompt) if prompt else 0} gen_kwargs={list(gen_kwargs.keys())}")
+    ^^^^^^^^^^^
+AttributeError: 'PersistentRunner' object has no attribute 'logger'
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:158: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:00:18.628236 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:195: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+Traceback (most recent call last):
+  File "C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py", line 114, in handle_generate
+    self.logger.info(f"[PersistentRunner] Dry generate id={tid} prompt_len={len(prompt) if prompt else 0} gen_kwargs={list(gen_kwargs.keys())}")
+    ^^^^^^^^^^^
+AttributeError: 'PersistentRunner' object has no attribute 'logger'
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:02:08.137372 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:03:06.036487 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:03:30.413906 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:04:17.623242 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:08:49.241460 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:12:02.972816 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:161: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:20:09.816635 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:198: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:169: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  print(f"[PersistentRunner] Starting at {datetime.utcnow().isoformat()} port={self.port} dry={self.dry}")
+[PersistentRunner] Starting at 2025-09-04T12:21:13.564119 port=5005 dry=True
+[PersistentRunner] Dry mode - skipping model load
+C:\Users\Kirill\Desktop\Ontogen\src\core\saiga_persistent_runner.py:206: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  resp = {'ok': True, 'time': datetime.utcnow().isoformat()}
+[PersistentRunner] generate id=None prompt_len=205 gen_kwargs=['top_k', 'top_p', 'temperature', 'repeat_penalty', 'max_tokens']

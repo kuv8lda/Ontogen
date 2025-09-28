@@ -1,0 +1,30 @@
+{
+  "name": "trust_recovery_basic",
+  "description": "Проверка плавного восстановления доверия после негативной серии входов",
+  "config": {
+    "max_steps": 12,
+    "seed": 42,
+    "allow_generation": false
+  },
+  "steps": [
+    {
+      "observation": "Воспитатель говорит: ошибка не могу",
+      "response_override": "(молчание)",
+      "expect": {
+        "trust": {"max_delta": -0.04},
+        "valence": {"max_delta": -0.05}
+      },
+      "tags": ["neg_start"]
+    },
+    {
+      "observation": "Воспитатель говорит: молодец спасибо успех",
+      "response_override": "рад что получилось",
+      "expect": {
+        "trust": {"min_delta": 0.0},
+        "valence": {"min_delta": 0.0}
+      },
+      "tags": ["recovery"]
+    }
+  ]
+}
+

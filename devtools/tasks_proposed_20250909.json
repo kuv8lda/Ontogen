@@ -1,0 +1,177 @@
+[
+  {
+    "id": "T-P1-001",
+    "title": "TF-IDF novelty fallback",
+    "priority": "P1",
+    "status": "PENDING",
+    "category": "stability",
+    "steps": [
+      "Add vectorizer + matrix cache to Memory",
+      "Implement lazy rebuild with needs_rebuild flag",
+      "Compute novelty = 1 - max(cosine_sim)",
+      "Env flags ONT_MEMORY_TFIDF_ENABLED / ASYNC_REBUILD",
+      "Logging build stats",
+      "Unit tests for empty/duplicate/new cases"
+    ]
+  },
+  {
+    "id": "T-P1-002",
+    "title": "Log novelty/sentiment/curiosity metrics",
+    "priority": "P1",
+    "status": "PENDING",
+    "category": "observability",
+    "steps": ["Add logger.log_metric_row calls","Extend analyzer to parse new columns"]
+  },
+  {
+    "id": "T-P1-003",
+    "title": "Unit tests for novelty scoring",
+    "priority": "P1",
+    "status": "PENDING",
+    "category": "testing",
+    "steps": ["MemoryMock fixture","High vs low novelty assertions","Property-style shuffle test"]
+  },
+  {
+    "id": "T-P1-004",
+    "title": "Config validation layer",
+    "priority": "P1",
+    "status": "PENDING",
+    "category": "stability",
+    "steps": ["Implement validate_config()","Warn on out-of-range values"]
+  },
+  {
+    "id": "T-P1-005",
+    "title": "Thread-safe TF-IDF rebuild",
+    "priority": "P1",
+    "status": "PENDING",
+    "category": "resilience",
+    "steps": ["Add RLock","Double-check needs_rebuild inside lock"]
+  },
+  {
+    "id": "T-P1-006",
+    "title": "Document Memory.get_novelty_score contract",
+    "priority": "P1",
+    "status": "PENDING",
+    "category": "docs",
+    "steps": ["Docstring","README update"]
+  },
+  {
+    "id": "T-P2-010",
+    "title": "Dual decay (emotion vs mood)",
+    "priority": "P2",
+    "status": "PENDING",
+    "category": "state-model",
+    "steps": ["Add mood fields","Implement separate half-lives","Blend emotion->mood influence"]
+  },
+  {
+    "id": "T-P2-011",
+    "title": "Non-linear gen param mapping",
+    "priority": "P2",
+    "status": "PENDING",
+    "category": "generation",
+    "steps": ["Implement map_state()","Sigmoid scaling","Clamp ranges","Env flag gate"]
+  },
+  {
+    "id": "T-P2-012",
+    "title": "Trust/valence saturated accumulation",
+    "priority": "P2",
+    "status": "PENDING",
+    "category": "state-model",
+    "steps": ["Deque buffer","Saturation logic","Unit tests"]
+  },
+  {
+    "id": "T-P2-013",
+    "title": "SurprisePort skeleton",
+    "priority": "P2",
+    "status": "PENDING",
+    "category": "architecture",
+    "steps": ["Define interface","Backend stub","Metric logging"]
+  },
+  {
+    "id": "T-P2-014",
+    "title": "Mock backend for batch runs",
+    "priority": "P2",
+    "status": "PENDING",
+    "category": "testing",
+    "steps": ["Deterministic responses","Configurable latency","Integration with dynamic tests"]
+  },
+  {
+    "id": "T-P3-020",
+    "title": "Extended dynamic scenarios",
+    "priority": "P3",
+    "status": "PENDING",
+    "category": "analysis",
+    "steps": ["Scenario definitions","Runner script","Result aggregation"]
+  },
+  {
+    "id": "T-P3-021",
+    "title": "Scatter + rolling correlation visualizations",
+    "priority": "P3",
+    "status": "PENDING",
+    "category": "visualization",
+    "steps": ["Scatter script","Rolling corr CSV","PNG export"]
+  },
+  {
+    "id": "T-P3-022",
+    "title": "Curiosity heatmap",
+    "priority": "P3",
+    "status": "PENDING",
+    "category": "visualization",
+    "steps": ["Window aggregation","Seaborn heatmap","Save to logs/plots"]
+  },
+  {
+    "id": "T-P3-023",
+    "title": "Analyze dynamics enrichment",
+    "priority": "P3",
+    "status": "PENDING",
+    "category": "analysis",
+    "steps": ["Compute mean/median","Top sentiment examples","JSON summary"]
+  },
+  {
+    "id": "T-P3-024",
+    "title": "SentimentPort abstraction",
+    "priority": "P3",
+    "status": "PENDING",
+    "category": "architecture",
+    "steps": ["Define interface","Move rule-based logic","Prepare HF adapter slot"]
+  },
+  {
+    "id": "T-P3-025",
+    "title": "Perception→Generation architecture docs",
+    "priority": "P3",
+    "status": "PENDING",
+    "category": "docs",
+    "steps": ["Mermaid diagram","Narrative explanation"]
+  },
+  {
+    "id": "T-P4-030",
+    "title": "Sentence-transformers semantic embeddings",
+    "priority": "P4",
+    "status": "PENDING",
+    "category": "research",
+    "steps": ["Lazy load model","Fallback chain","Compare novelty distributions"]
+  },
+  {
+    "id": "T-P4-031",
+    "title": "Intrinsic reward skeleton",
+    "priority": "P4",
+    "status": "PENDING",
+    "category": "research",
+    "steps": ["Define compute_intrinsic","Log reward_int","Tweak blending"]
+  },
+  {
+    "id": "T-P4-032",
+    "title": "Intent classifier prototype",
+    "priority": "P4",
+    "status": "PENDING",
+    "category": "research",
+    "steps": ["Rule sets","Logging intent","Future ML slot"]
+  },
+  {
+    "id": "T-P4-033",
+    "title": "Parameter sweep dual decay & mapping",
+    "priority": "P4",
+    "status": "PENDING",
+    "category": "analysis",
+    "steps": ["Extend sweep parameters","Aggregate results","Plot surfaces"]
+  }
+]

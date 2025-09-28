@@ -1,0 +1,1598 @@
+"""Lightweight Saiga / llama_cpp backend wrapper.
+
+Provides SaigaBrain which exposes a minimal compatible interface to the project's
+Brain: __init__, set_generation_mode, get_generation_params, think.
+
+This module is optional and imported only if you decide to use llama_cpp.
+"""
+import logging
+import sys
+import re
+import os
+import inspect
+from src.core.logging_bootstrap import get_logger
+from typing import Optional, Any, cast, Callable
+try:
+    # Core surprisal helper (robust mean negative log-prob). Defensive import.
+    from src.core.surprisal_utils import compute_surprisal_from_logprobs  # type: ignore
+    try:
+        from src.core.surprisal_provider import SurprisalProvider  # унифицированный провайдер
+    except Exception:  # pragma: no cover
+        SurprisalProvider = None  # type: ignore
+except Exception:  # pragma: no cover - fallback stub to avoid hard failure
+    def compute_surprisal_from_logprobs(logprobs):  # type: ignore
+        """Fallback surprisal: average negative log-prob or None.
+
+        Intentionally simple; real implementation lives in surprisal_utils.
+        """
+        try:
+            if not logprobs:
+                return None
+            vals = []
+            for x in logprobs:
+                try:
+                    v = float(x)
+                    if v == v and v not in (float('inf'), float('-inf')):  # NaN/inf guard
+                        vals.append(v)
+                except Exception:
+                    continue
+            if not vals:
+                return None
+            return float(-sum(vals) / len(vals))
+        except Exception:
+            return None
+
+# Centralized non-linear gen param adjustment (avoid dynamic fallback duplication).
+try:
+    from src.core.genparam_utils import adjust_generation_params  # type: ignore
+except Exception:  # pragma: no cover
+    adjust_generation_params = None  # type: ignore
+
+logger = logging.getLogger('ontogen.saiga')
+
+def _safe_decode(val):
+    if isinstance(val, str):
+        return val
+    try:
+        return val.decode('utf-8', errors='replace')
+    except Exception:
+        try:
+            return str(val)
+        except Exception:
+            return ''
+
+# (Removed legacy dynamic import fallback; single import source above.)
+def _c_freopen_restore() -> None:
+    # No-op restore when C-level freopen was not used.
+    return None
+
+# Some builds may provide a platform-specific C-level freopen redirect helper.
+# If it's missing we define a safe stub returning False so higher-level code
+# automatically falls back to Python-level dup2 capture.
+try:  # pragma: no cover - environment dependent
+    _c_freopen_redirect  # type: ignore[name-defined]
+except Exception:  # pragma: no cover
+    def _c_freopen_redirect(path: str) -> bool:  # type: ignore
+        return False
+
+
+def _safe_generate(model: Any, prompt: str, kwargs: dict) -> Any:
+    """Call model.generate with a best-effort signature filter.
+
+    Keep same behaviour as the child runner helper: attempt to call with
+    provided kwargs, fall back to filtered kwargs or positional-only call.
+    """
+    try:
+        return model.generate(prompt, **kwargs)
+    except TypeError:
+        try:
+            import inspect as _inspect
+
+            sig = _inspect.signature(model.generate)
+            allowed = set(sig.parameters.keys())
+            allowed.discard('self')
+            filtered = {k: v for k, v in kwargs.items() if k in allowed}
+            return model.generate(prompt, **filtered)
+        except Exception:
+            try:
+                return model.generate(prompt)
+            except Exception:
+                raise
+
+# role tokens copied from the provided interact example
+SYSTEM_PROMPT = "Ты — Сайга, русскоязычный автоматический ассистент. Ты разговариваешь с людьми и помогаешь им."
+SYSTEM_TOKEN = 1788
+USER_TOKEN = 1404
+BOT_TOKEN = 9225
+LINEBREAK_TOKEN = 13
+
+
+class SaigaBrain:
+    def __init__(self, pretrained_path: str, n_ctx: int = 2000, quiet: Optional[bool] = None):
+        self.pretrained_path = str(pretrained_path)
+        self.n_ctx = n_ctx
+        # quiet mode: suppress verbose stdout prints and most diagnostics (still capture to files)
+        if quiet is None:
+            # precedence: explicit param > ONTOGEN_SAIGA_QUIET > legacy QUIET_MODEL_LOAD
+            try:
+                from config import QUIET_MODEL_LOAD
+            except Exception:
+                QUIET_MODEL_LOAD = False  # type: ignore
+            self.quiet = (os.getenv('ONTOGEN_SAIGA_QUIET', '').lower() in ('1','true','yes')) or QUIET_MODEL_LOAD
+        else:
+            self.quiet = bool(quiet)
+
+        # quick checks: file exists and extension
+        if not os.path.exists(self.pretrained_path):
+            raise FileNotFoundError(f"Saiga model file not found: {self.pretrained_path}")
+
+        ext = os.path.splitext(self.pretrained_path)[1].lower()
+        # llama_cpp commonly expects GGUF/ggml formats; many safetensors are not directly supported.
+        if ext == '.safetensors':
+            raise RuntimeError(
+                "Detected .safetensors model. llama_cpp often requires GGUF/ggml format. "
+                "Please convert the safetensors model to GGUF (or use the transformers-based Brain), "
+                "or install a llama_cpp build that supports safetensors. Example conversion: ")
+
+        # dynamic import to avoid hard dependency at static-check time
+        try:
+            import importlib
+            _mod = importlib.import_module('llama_cpp')
+            Llama = getattr(_mod, 'Llama', None)
+            if Llama is None:
+                raise ImportError('llama_cpp.Llama not found')
+        except Exception as e:
+            raise RuntimeError('llama_cpp is required for SaigaBrain: ' + str(e))
+
+        # Attempt to load the model via llama_cpp. Any failure is propagated to caller for fallback.
+        # Use a single-attempt guard and a timeout to avoid repeated or indefinite blocking.
+        from config import SAIGA_MODEL_LOAD_TIMEOUT
+        self._saiga_load_attempted = False
+        self.model: Optional[Any] = None
+        if not getattr(self, '_saiga_load_attempted', False):
+            self._saiga_load_attempted = True
+            def _load_target(out_container: dict[str, Any]):
+                try:
+                    out_container['model'] = Llama(model_path=self.pretrained_path, n_ctx=n_ctx, n_parts=1)
+                except Exception as e:
+                    out_container['error'] = e
+
+            import threading
+            import time
+            container: dict[str, Any] = {}
+            t = threading.Thread(target=_load_target, args=(container,), daemon=True)
+            t.start()
+            t.join(timeout=SAIGA_MODEL_LOAD_TIMEOUT)
+            if t.is_alive():
+                # still alive -> timeout
+                logger.error('Saiga model load timed out after %s seconds: %s', SAIGA_MODEL_LOAD_TIMEOUT, self.pretrained_path)
+                raise TimeoutError(f'Saiga model load timed out after {SAIGA_MODEL_LOAD_TIMEOUT} seconds')
+            if 'error' in container:
+                logger.exception('Failed to load model with llama_cpp: %s', self.pretrained_path)
+                raise container['error']
+            self.model = container.get('model')
+
+        # initialize generation mode and observability fields
+        self.generation_mode = 'safe'
+        # last observed prefix-match like events from the last generate() call
+        self.last_prefix_match_count = 0
+        # optional short snippet around the prefix-match diagnostic
+        self.last_prefix_snippet = ''
+        # last observed surprisal (mean negative log-prob) from last generation if available
+        self.last_surprise: Optional[float] = None
+        # human-readable reason / error for surprise availability
+        self.last_surprise_reason = 'none'
+        # mark source of the last_surprise: 'llama_cpp', 'heuristic', 'llama_cpp.eval_logits' or 'none'
+        self.last_surprise_source = 'none'
+        # Initialize structured logging port (hexagonal) for unified observability
+        try:
+            self._log = get_logger()
+        except Exception:
+            self._log = None  # fallback if bootstrap fails
+        if not self.quiet:
+            try:
+                logger.info('SaigaBrain initialized with %s', self.pretrained_path)
+                if self._log:
+                    self._log.info(f"SaigaBrain initialized: path={self.pretrained_path}")
+            except Exception:
+                pass
+
+    def set_generation_mode(self, mode: str):
+        if mode in ('safe', 'creative'):
+            self.generation_mode = mode
+        else:
+            logger.warning('Unknown generation mode: %s', mode)
+
+    def get_generation_params(self, input_length: int, internal_state: Optional[dict] = None):
+        # mirror the transformers-based Brain defaults (conservative)
+        if self.generation_mode == 'creative':
+            base = {
+                'max_new_tokens': 40,
+                'top_k': 80,
+                'top_p': 0.98,
+                'temperature': 0.9,
+                'repeat_penalty': 1.0,
+            }
+        else:
+            # Conservative defaults — increased max_new_tokens/top_k/top_p to reduce
+            # overly short outputs while keeping sampling conservative.
+            base = {
+                'max_new_tokens': 60,
+                'top_k': 64,
+                'top_p': 0.95,
+                'temperature': 0.25,
+                'repeat_penalty': 1.25,
+            }
+
+        # Apply non-linear adjustments using utility helper (may be absent during early bootstrap)
+        if 'adjust_generation_params' in globals() and adjust_generation_params is not None:  # type: ignore
+            try:
+                return adjust_generation_params(base, internal_state or {})  # type: ignore
+            except Exception as e:  # defensive: never break generation on tuning error
+                try:
+                    if getattr(self, '_log', None):
+                        self._log.warning('saiga.gen_params.adjust_failed', error=str(e))  # type: ignore
+                    else:
+                        logger.debug('adjust_generation_params failed: %s', e)
+                except Exception:
+                    pass
+                return base
+        else:
+            # Optional debug trace when helper missing (e.g. stripped minimal deploy)
+            try:
+                if getattr(self, '_log', None):
+                    self._log.debug('saiga.gen_params.helper_missing')  # type: ignore
+            except Exception:
+                pass
+            return base
+
+    # For observability: expose a small hook to pretty-print chosen params
+    def debug_print_params(self, params: dict):
+        """Structured debug of chosen generation params (replaces legacy print)."""
+        if self.quiet:
+            return
+        try:
+            from config import LOG_BEHAVIOR_CHANGES
+        except Exception:
+            LOG_BEHAVIOR_CHANGES = False  # type: ignore
+        if not LOG_BEHAVIOR_CHANGES:
+            return
+        msg = ", ".join(f"{k}={v}" for k, v in params.items())
+        try:
+            if getattr(self, '_log', None):
+                self._log.debug('saiga.gen_params', params=params, msg=msg)
+            else:
+                logger.debug('saiga.gen_params %s', msg)
+        except Exception:
+            pass
+
+    def _create_prompt(self, observation: str, memory_context: str = '', step_id: Optional[str] = None) -> str:
+        # keep same concise prompt format as Brain
+        def _truncate_mem(mem, max_chars=1200):
+            if not mem:
+                return ''
+            mem = mem.strip()
+            if len(mem) <= max_chars:
+                return mem
+            sentences = re.split(r'(?<=[.!?\n])\s+', mem)
+            out = ''
+            for s in reversed(sentences):
+                if len(out) + len(s) + 1 > max_chars:
+                    break
+                out = s + (' ' + out if out else '')
+            return out.strip()
+
+        parts = []
+        # include an optional short step identifier to break exact prefix matches / cache hits
+        # put it first to more strongly invalidate common prompt prefixes
+        if step_id:
+            parts.append(f"Step: {step_id}\n")
+        mem = _truncate_mem(memory_context)
+        if mem:
+            parts.append(f"Прошлый опыт (сжат):\n{mem}\n")
+        parts.append(f"Текущая ситуация:\n{observation}\n")
+        parts.append("---\nИнструкции: Сгенерируй короткий, внятный и связный ответ.\nОтвет:")
+        return "\n".join(parts)
+
+    def _clean_response(self, text: str) -> str:
+        # simple cleaning similar to Brain
+        text = text.strip()
+        # Prefer to keep up to two completed sentences (avoid over-truncation)
+        m = re.finditer(r'[\.\?!](\s|$)', text)
+        cut = None
+        try:
+            # take end position of second sentence if available
+            ends = [mo.end() for mo in m]
+            if len(ends) >= 2:
+                cut = ends[1]
+            elif len(ends) == 1:
+                cut = ends[0]
+        except Exception:
+            cut = None
+        if cut:
+            text = text[:cut].strip()
+        # collapse long repeated chars
+        text = re.sub(r'(.)\1{4,}', r'\1\1\1', text)
+        # remove non-cyrillic long tokens
+        text = re.sub(r'[^а-яА-ЯёЁ\s]{6,}', ' ', text)
+        text = ''.join(c for c in text if ord(c) >= 32 or c in '\t\n\r')
+        return text.strip()
+
+    def think(self, observation: str, memory_context: str = '', internal_state: Optional[dict] = None, step_id: Optional[str] = None) -> str:
+        # Determine canonical logs directory based on repository root (avoid cwd issues)
+        try:
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+        except Exception:
+            repo_root = os.getcwd()
+        logs_dir = os.path.join(repo_root, 'logs')
+        # Quick startup debug: ensure think() runs and we can write to logs_dir
+        try:
+            os.makedirs(logs_dir, exist_ok=True)
+            with open(os.path.join(logs_dir, 'saiga_debug_started.txt'), 'a', encoding='utf-8') as f:
+                from datetime import datetime, timezone
+                f.write(f"{datetime.now(timezone.utc).isoformat()}\tstep={step_id}\n")
+        except Exception:
+            pass
+
+        prompt = self._create_prompt(observation, memory_context, step_id=step_id)
+        params = self.get_generation_params(len(prompt), internal_state=internal_state)
+        try:
+            self.debug_print_params(params)
+        except Exception:
+            pass
+
+        # Build generation kwargs from params (local copy)
+        gen_kwargs = {
+            'top_k': params.get('top_k', 40),
+            'top_p': params.get('top_p', 0.95),
+            'temperature': params.get('temperature', 0.3),
+            'repeat_penalty': params.get('repeat_penalty', 1.1),
+        }
+        gen_kwargs.setdefault('max_tokens', max(64, int(params.get('max_new_tokens', 64))))
+        out: Any = None
+        out_text: str = ''
+        err_text: str = ''
+        import tempfile
+        # NamedTemporaryFile may return TextIOWrapper; keep as Any to avoid mypy BufferedReader/TextIO issues
+        tmp_out: Any = tempfile.NamedTemporaryFile(delete=False)
+        tmp_err: Any = tempfile.NamedTemporaryFile(delete=False)
+        tmp_out_name = tmp_out.name
+        tmp_err_name = tmp_err.name
+        # pre-declare temp file handle names as Any so later with-open assignments
+        # don't create cross-assignment type conflicts for the static checker
+        _tmp_out_f: Any
+        _tmp_err_f: Any
+
+        # prepare a guaranteed full-log file so it exists even if generation fails
+        full_log_path: Optional[str] = None
+        try:
+            from datetime import datetime, timezone
+            import uuid
+            ts = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
+            sid = str(step_id) if step_id is not None else 'none'
+            sid = re.sub(r'[^0-9A-Za-z_-]', '_', sid)[:32]
+            short = uuid.uuid4().hex[:8]
+            full_log_path = os.path.join(logs_dir, f'saiga_full_stdout_{sid}_{ts}_{short}.log')
+            header = f"Created: {datetime.now(timezone.utc).isoformat()} PID={os.getpid()} step={sid}\n---\n"
+            try:
+                with open(full_log_path, 'w', encoding='utf-8') as hf:
+                    hf.write(header)
+                    try:
+                        hf.flush()
+                        os.fsync(hf.fileno())
+                    except Exception:
+                        pass
+            except Exception:
+                full_log_path = None
+        except Exception:
+            full_log_path = None
+
+        # ensure tmp files are closed so child processes can write to them
+        try:
+            try:
+                tmp_out.flush()
+            except Exception:
+                pass
+            try:
+                tmp_out.close()
+            except Exception:
+                pass
+            try:
+                tmp_err.flush()
+            except Exception:
+                pass
+            try:
+                tmp_err.close()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        # Try C-level freopen redirect first (Windows). If it succeeds, run generate
+        # so native C prints go directly into full_log_path. Otherwise fallback to dup2 capture.
+        c_redirected = False
+        try:
+            if full_log_path:
+                try:
+                    c_redirected = _c_freopen_redirect(full_log_path)
+                except Exception:
+                    c_redirected = False
+        except Exception:
+            c_redirected = False
+
+        sys_prefix = SYSTEM_PROMPT
+        if step_id and not prompt.startswith(f"[id:{step_id}]"):
+            sys_prefix = f"[id:{step_id}] {sys_prefix}"
+        prompt_with_system = sys_prefix + "\n\n" + prompt
+
+        if c_redirected:
+            try:
+                gen_kwargs_try = dict(gen_kwargs)
+                gen_kwargs_try.setdefault('output_scores', True)
+                gen_kwargs_try.setdefault('return_dict_in_generate', True)
+                out = _safe_generate(self.model, prompt_with_system, gen_kwargs_try) if self.model is not None else None
+                if not self.quiet:
+                    try:
+                        preview = repr(out)[:1000]
+                        if self._log:
+                            self._log.debug('saiga.out_repr', preview=preview)
+                        else:
+                            logger.debug('saiga.out_repr %s', preview)
+                    except Exception:
+                        pass
+                try:
+                    os.makedirs(logs_dir, exist_ok=True)
+                    with open(os.path.join(logs_dir, 'saiga_out_repr.txt'), 'a', encoding='utf-8') as orf:
+                        from datetime import datetime, timezone
+                        orf.write(f"{datetime.now(timezone.utc).isoformat()}\tstep={step_id}\trepr={repr(out)[:8000]}\n---\n")
+                except Exception:
+                    pass
+            finally:
+                try:
+                    _c_freopen_restore()
+                except Exception:
+                    pass
+        else:
+            # Python-level dup2 capture (best-effort). Works for many bindings and is portable.
+            saved_stdout = os.dup(1)
+            saved_stderr = os.dup(2)
+            out_fd = os.open(tmp_out_name, os.O_RDWR)
+            err_fd = os.open(tmp_err_name, os.O_RDWR)
+            os.dup2(out_fd, 1)
+            os.dup2(err_fd, 2)
+            try:
+                gen_kwargs_try = dict(gen_kwargs)
+                gen_kwargs_try.setdefault('output_scores', True)
+                gen_kwargs_try.setdefault('return_dict_in_generate', True)
+                out = _safe_generate(self.model, prompt_with_system, gen_kwargs_try) if self.model is not None else None
+                # Diagnostic: print the repr of returned object to check for embedded diagnostics
+                if not self.quiet:
+                    try:
+                        preview = repr(out)[:1000]
+                        if self._log:
+                            self._log.debug('saiga.out_repr', preview=preview)
+                        else:
+                            logger.debug('saiga.out_repr %s', preview)
+                    except Exception:
+                        pass
+                try:
+                    os.makedirs(logs_dir, exist_ok=True)
+                    with open(os.path.join(logs_dir, 'saiga_out_repr.txt'), 'a', encoding='utf-8') as orf:
+                        from datetime import datetime, timezone
+                        orf.write(f"{datetime.now(timezone.utc).isoformat()}\tstep={step_id}\trepr={repr(out)[:8000]}\n---\n")
+                except Exception:
+                    pass
+            finally:
+                # restore fds
+                try:
+                    os.dup2(saved_stdout, 1)
+                    os.dup2(saved_stderr, 2)
+                except Exception:
+                    pass
+                try:
+                    os.close(saved_stdout)
+                except Exception:
+                    pass
+                try:
+                    os.close(saved_stderr)
+                except Exception:
+                    pass
+                try:
+                    os.close(out_fd)
+                except Exception:
+                    pass
+                try:
+                    os.close(err_fd)
+                except Exception:
+                    pass
+
+                out_bytes: bytes = b''
+                err_bytes: bytes = b''
+                try:
+                    _handle_out = cast(Any, open(tmp_out_name, 'rb'))
+                    try:
+                        out_bytes = cast(Any, _handle_out.read())
+                    finally:
+                        try:
+                            _handle_out.close()
+                        except Exception:
+                            pass
+                except Exception:
+                    out_bytes = b''
+                try:
+                    _handle_err = cast(Any, open(tmp_err_name, 'rb'))
+                    try:
+                        err_bytes = cast(Any, _handle_err.read())
+                    finally:
+                        try:
+                            _handle_err.close()
+                        except Exception:
+                            pass
+                except Exception:
+                    err_bytes = b''
+                finally:
+                    try:
+                        os.unlink(tmp_out_name)
+                    except Exception:
+                        pass
+                    try:
+                        os.unlink(tmp_err_name)
+                    except Exception:
+                        pass
+                # ensure decoded strings are str; use explicit decode for bytes
+                # normalize captured byte streams into text
+                try:
+                    if isinstance(err_bytes, (bytes, bytearray)) and err_bytes:
+                        err_text = _safe_decode(err_bytes)
+                    else:
+                        err_text = ''
+                except Exception:
+                    err_text = ''
+                try:
+                    if isinstance(out_bytes, (bytes, bytearray)) and out_bytes:
+                        out_text = _safe_decode(out_bytes)
+                    else:
+                        out_text = ''
+                except Exception:
+                    out_text = ''
+                # ensure decoded strings are str; use explicit decode for bytes
+                try:
+                    if isinstance(err_bytes, (bytes, bytearray)) and err_bytes:
+                        err_text = _safe_decode(err_bytes)
+                    else:
+                        err_text = ''
+                except Exception:
+                    err_text = ''
+                try:
+                    if isinstance(out_bytes, (bytes, bytearray)) and out_bytes:
+                        out_text = _safe_decode(out_bytes)
+                    else:
+                        out_text = ''
+                except Exception:
+                    out_text = ''
+
+            # If both captured streams are empty, try helpers to force native prints
+            if full_log_path and not (out_text or err_text):
+                # Attempt to force native prints via a persistent helper or child runner.
+                try:
+                    helper_res = self._try_persistent_helper(prompt_with_system, gen_kwargs, full_log_path, step_id)
+                    if helper_res is not None:
+                        out, out_text = helper_res
+                except Exception:
+                    pass
+
+            # Append full stdout/stderr to the prepared full_log_path (if available)
+            try:
+                if full_log_path:
+                    try:
+                        with open(full_log_path, 'a', encoding='utf-8') as f:
+                            f.write('--- STDOUT ---\n')
+                            f.write(out_text or '')
+                            f.write('\n--- STDERR ---\n')
+                            f.write(err_text or '')
+                            # fallback: if both streams empty, write repr(out) and a preview so file is informative
+                            if not (out_text or err_text):
+                                try:
+                                    f.write('\n--- FALLBACK REPR(out) ---\n')
+                                    f.write(repr(out)[:8000] if out is not None else '')
+                                except Exception:
+                                    pass
+                                try:
+                                    preview = ((out_text or '') + '\n' + (err_text or '') + '\n' + (str(out) if out is not None else ''))[:400]
+                                    if preview:
+                                        f.write('\n--- PREVIEW ---\n')
+                                        f.write(preview)
+                                except Exception:
+                                    pass
+                            f.flush()
+                            try:
+                                os.fsync(f.fileno())
+                            except Exception:
+                                pass
+                    except Exception as e:
+                        if not self.quiet:
+                            try:
+                                if self._log:
+                                    self._log.warning('saiga.full_stdout_append_failed', error=str(e))
+                                else:
+                                    logger.warning('saiga.full_stdout_append_failed %s', e)
+                            except Exception:
+                                pass
+                    # Extra robust write: attempt binary append and write a small probe record
+                    try:
+                        probe_payload = None
+                        try:
+                            from datetime import datetime, timezone
+                            probe_payload = f"PID={os.getpid()} TS={datetime.now(timezone.utc).isoformat()}\n---OUT---\n" + (out_text or '') + "\n---ERR---\n" + (err_text or '') + "\n---REPR---\n" + (repr(out)[:400] if out is not None else '')
+                            probe_bytes = probe_payload.encode('utf-8', errors='replace')
+                        except Exception:
+                            probe_bytes = (f"PID={os.getpid()}\n").encode('utf-8')
+                        try:
+                            with open(full_log_path, 'ab') as bf:
+                                bf.write(b"\n---BINARY PROBE---\n")
+                                bf.write(probe_bytes)
+                                bf.flush()
+                                try:
+                                    os.fsync(bf.fileno())
+                                except Exception:
+                                    pass
+                        except Exception as e:
+                            try:
+                                probe_path = os.path.join(logs_dir, 'saiga_full_stdout_write_probe.txt')
+                                with open(probe_path, 'a', encoding='utf-8') as pf:
+                                    pf.write((probe_payload or 'probe') + "\n")
+                                    pf.flush()
+                                    try:
+                                        os.fsync(pf.fileno())
+                                    except Exception:
+                                        pass
+                            except Exception:
+                                if not self.quiet:
+                                    try:
+                                        if self._log:
+                                            self._log.warning('saiga.probe_write_failed', error=str(e))
+                                        else:
+                                            logger.warning('saiga.probe_write_failed %s', e)
+                                    except Exception:
+                                        pass
+                    except Exception:
+                        pass
+                    # Deterministic post-append parse: read the full_log file and extract native prefix-match lines
+                    try:
+                        if full_log_path and os.path.exists(full_log_path):
+                            try:
+                                with open(full_log_path, 'r', encoding='utf-8', errors='replace') as rf:
+                                    data = rf.read()
+                            except Exception:
+                                data = None
+                            if data:
+                                try:
+                                    found = []
+                                    for m in re.finditer(r"Llama\.generate:\s*(\d+)\s*prefix[- ]?match", data, flags=re.I):
+                                        try:
+                                            found.append(int(m.group(1)))
+                                        except Exception:
+                                            continue
+                                    if found:
+                                        try:
+                                            self.last_prefix_match_count = int(sum(found))
+                                        except Exception:
+                                            try:
+                                                self.last_prefix_match_count = int(found[0])
+                                            except Exception:
+                                                self.last_prefix_match_count = 0
+                                        try:
+                                            m2 = re.search(r"(.{0,200}Llama\.generate:\s*\d+\s*prefix[- ]?match.*)", data, flags=re.I)
+                                            if m2 is not None:
+                                                self.last_prefix_snippet = m2.group(0)[:2000]
+                                        except Exception:
+                                            pass
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+            except Exception:
+                # fallback: if self.model is a callable, call it; otherwise leave out as None
+                try:
+                    _maybe_model = getattr(self, 'model', None)
+                    if callable(_maybe_model):
+                        out = _maybe_model(prompt=prompt_with_system, **gen_kwargs)  # type: ignore[call-arg]
+                    else:
+                        out = None
+                except Exception:
+                    out = None
+                # Append full stdout/stderr to the prepared full_log_path (if available)
+                try:
+                    if full_log_path:
+                        try:
+                            with open(full_log_path, 'a', encoding='utf-8') as f:
+                                f.write('--- STDOUT ---\n')
+                                f.write(out_text or '')
+                                f.write('\n--- STDERR ---\n')
+                                f.write(err_text or '')
+                                # fallback: if both streams empty, write repr(out) and a preview so file is informative
+                                if not (out_text or err_text):
+                                    try:
+                                        f.write('\n--- FALLBACK REPR(out) ---\n')
+                                        f.write(repr(out)[:8000] if out is not None else '')
+                                    except Exception:
+                                        pass
+                                    try:
+                                        preview = ((out_text or '') + '\n' + (err_text or '') + '\n' + (str(out) if out is not None else ''))[:400]
+                                        if preview:
+                                            f.write('\n--- PREVIEW ---\n')
+                                            f.write(preview)
+                                    except Exception:
+                                        pass
+                                f.flush()
+                                try:
+                                    os.fsync(f.fileno())
+                                except Exception:
+                                    pass
+                        except Exception as e:
+                            # Миграция print -> logger: фиксируем ошибку через структурный/обычный логгер
+                            try:
+                                if not self.quiet:
+                                    try:
+                                        from .logging_bootstrap import get_logger as _get_lg  # local import to avoid cycles
+                                        _lg = _get_lg()
+                                    except Exception:
+                                        _lg = None
+                                    if _lg:
+                                        _lg.warning('saiga.full_stdout_append.fail', error=str(e))
+                                    else:
+                                        import logging as _logging
+                                        _logging.getLogger('ontogen').warning('saiga.full_stdout_append.fail error=%s', e)
+                            except Exception:
+                                pass
+                        # Extra robust write: attempt binary append and write a small probe record
+                        try:
+                            probe_payload = None
+                            try:
+                                from datetime import datetime, timezone
+                                probe_payload = f"PID={os.getpid()} TS={datetime.now(timezone.utc).isoformat()}\n---OUT---\n" + (out_text or '') + "\n---ERR---\n" + (err_text or '') + "\n---REPR---\n" + (repr(out)[:400] if out is not None else '')
+                                probe_bytes = probe_payload.encode('utf-8', errors='replace')
+                            except Exception:
+                                probe_bytes = (f"PID={os.getpid()}\n").encode('utf-8')
+                            try:
+                                with open(full_log_path, 'ab') as bf:
+                                    bf.write(b"\n---BINARY PROBE---\n")
+                                    bf.write(probe_bytes)
+                                    bf.flush()
+                                    try:
+                                        os.fsync(bf.fileno())
+                                    except Exception:
+                                        pass
+                            except Exception as e:
+                                try:
+                                    probe_path = os.path.join(logs_dir, 'saiga_full_stdout_write_probe.txt')
+                                    with open(probe_path, 'a', encoding='utf-8') as pf:
+                                        pf.write((probe_payload or 'probe') + "\n")
+                                        pf.flush()
+                                        try:
+                                            os.fsync(pf.fileno())
+                                        except Exception:
+                                            pass
+                                except Exception:
+                                    # Миграция print -> logger для probe write сбоев
+                                    if not self.quiet:
+                                        try:
+                                            from .logging_bootstrap import get_logger as _get_lg  # type: ignore
+                                            _lg = _get_lg()
+                                        except Exception:
+                                            _lg = None
+                                        try:
+                                            if _lg:
+                                                _lg.warning('saiga.probe_write.fail', error=str(e))
+                                            else:
+                                                import logging as _logging
+                                                _logging.getLogger('ontogen').warning('saiga.probe_write.fail error=%s', e)
+                                        except Exception:
+                                            pass
+                        except Exception:
+                            pass
+                        # Deterministic post-append parse: read the full_log file and extract native prefix-match lines
+                        try:
+                            if full_log_path and os.path.exists(full_log_path):
+                                try:
+                                    with open(full_log_path, 'r', encoding='utf-8', errors='replace') as rf:
+                                        data = rf.read()
+                                except Exception:
+                                    data = None
+                                if data:
+                                    try:
+                                        found = []
+                                        for m in re.finditer(r"Llama\.generate:\s*(\d+)\s*prefix[- ]?match", data, flags=re.I):
+                                            try:
+                                                found.append(int(m.group(1)))
+                                            except Exception:
+                                                continue
+                                        if found:
+                                            try:
+                                                self.last_prefix_match_count = int(sum(found))
+                                            except Exception:
+                                                try:
+                                                    self.last_prefix_match_count = int(found[0])
+                                                except Exception:
+                                                    self.last_prefix_match_count = 0
+                                            # capture a reasonable snippet around the first occurrence
+                                            try:
+                                                m2 = re.search(r"(.{0,200}Llama\.generate:\s*\d+\s*prefix[- ]?match.*)", data, flags=re.I)
+                                                if m2 is not None:
+                                                    self.last_prefix_snippet = m2.group(0)[:2000]
+                                            except Exception:
+                                                pass
+                                    except Exception:
+                                        pass
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                # For immediate diagnosis, print a short combined snippet to stdout
+                try:
+                    combined_preview = ((out_text or '') + '\n' + (err_text or '') + '\n' + (str(out) if out is not None else ''))[:400]
+                    if combined_preview.strip() and not self.quiet:
+                        try:
+                            if self._log:
+                                self._log.debug('saiga.capture_preview', preview=combined_preview[:400])
+                            else:
+                                logger.debug('saiga.capture_preview %s', combined_preview[:400])
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                # Minimal guaranteed capture: write combined prefix check immediately
+                try:
+                    os.makedirs(logs_dir, exist_ok=True)
+                    dbg_min = os.path.join(logs_dir, 'saiga_prefix_capture_debug_minimal.txt')
+                    combined_min = (out_text or '') + '\n' + (err_text or '') + '\n' + (str(out) if out is not None else '')
+                    try:
+                        # include stringified `out` as well — sometimes llama_cpp prints
+                        # prefix-match info into the returned `out` dict/object rather
+                        # than to captured stdout/stderr; stringify to be robust.
+                        combined = (out_text or '') + '\n' + (err_text or '') + '\n' + (str(out) if out is not None else '')
+
+                        counts = []
+
+                        # 1) try to find native runtime lines like: "Llama.generate: 159 prefix-match hit, remaining ..."
+                        try:
+                            for m in re.finditer(r"Llama\.generate:\s*(\d+)\s*prefix[- ]?match", combined, flags=re.I):
+                                try:
+                                    counts.append(int(m.group(1)))
+                                except Exception:
+                                    continue
+                        except Exception:
+                            pass
+
+                        # 2) generic patterns e.g. "159 prefix-match" or "159 prefix match"
+                        try:
+                            for m in re.finditer(r"(\d+)\s*prefix[- ]?match", combined, flags=re.I):
+                                try:
+                                    counts.append(int(m.group(1)))
+                                except Exception:
+                                    continue
+                        except Exception:
+                            pass
+
+                        # 3) final fallback: number followed by 'prefix'
+                        try:
+                            for m in re.finditer(r"(\d+)\s+prefix", combined, flags=re.I):
+                                try:
+                                    counts.append(int(m.group(1)))
+                                except Exception:
+                                    continue
+                        except Exception:
+                            pass
+
+                        # also recursively inspect `out` if it's a dict/list to find embedded diagnostics
+                        def _collect_from_obj(o):
+                            if o is None:
+                                return
+                            if isinstance(o, dict):
+                                for v in o.values():
+                                    _collect_from_obj(v)
+                            elif isinstance(o, (list, tuple)):
+                                for v in o:
+                                    _collect_from_obj(v)
+                            else:
+                                s = str(o)
+                                try:
+                                    for m in re.finditer(r"(\d+)\s*prefix[- ]?match", s, flags=re.I):
+                                        try:
+                                            counts.append(int(m.group(1)))
+                                        except Exception:
+                                            continue
+                                    for m in re.finditer(r"(\d+)\s+prefix", s, flags=re.I):
+                                        try:
+                                            counts.append(int(m.group(1)))
+                                        except Exception:
+                                            continue
+                                except Exception:
+                                    pass
+
+                        try:
+                            _collect_from_obj(out)
+                        except Exception:
+                            pass
+
+                        if counts:
+                            try:
+                                self.last_prefix_match_count = int(sum(counts))
+                            except Exception:
+                                try:
+                                    self.last_prefix_match_count = int(counts[0])
+                                except Exception:
+                                    self.last_prefix_match_count = 0
+
+                            # store a short snippet around the first match
+                            try:
+                                m_any = re.search(r"Llama\.generate:\s*(\d+\s*prefix[- ]?match[^\n]{0,200})", combined, flags=re.I)
+                                if m_any is None:
+                                    m_any = re.search(r"(\d+\s*prefix[- ]?match.*?)($|,|\n)", combined, flags=re.I)
+                                if m_any is None:
+                                    m_any = re.search(r"(.{0,200}prefix[- ]?match.{0,200})", combined, flags=re.I)
+                                if m_any is not None:
+                                    try:
+                                        self.last_prefix_snippet = m_any.group(0)[:2000]
+                                    except Exception:
+                                        self.last_prefix_snippet = combined[:2000]
+                                else:
+                                    self.last_prefix_snippet = combined[:2000]
+                            except Exception:
+                                self.last_prefix_snippet = combined[:2000]
+                        else:
+                            # fallback to simple substring count (legacy behaviour)
+                            try:
+                                self.last_prefix_match_count = combined.lower().count('prefix')
+                            except Exception:
+                                self.last_prefix_match_count = 0
+
+                        # If still zero, attempt a fallback: scan recent log files in logs_dir for Llama.generate lines
+                        if self.last_prefix_match_count == 0:
+                            try:
+                                import glob
+                                candidates = []
+                                candidates.extend(glob.glob(os.path.join(logs_dir, 'dynamic_test_*.csv')))
+                                candidates.extend(glob.glob(os.path.join(logs_dir, '*.txt')))
+                                candidates = sorted(candidates, key=os.path.getmtime, reverse=True)[:10]
+                                for fn in candidates:
+                                    try:
+                                        with open(fn, 'r', encoding='utf-8', errors='replace') as rf:
+                                            data = rf.read()
+                                        for m in re.finditer(r"Llama\.generate:\s*(\d+)\s*prefix[- ]?match", data, flags=re.I):
+                                            try:
+                                                v = int(m.group(1))
+                                                self.last_prefix_match_count = int(self.last_prefix_match_count or 0) + v
+                                            except Exception:
+                                                continue
+                                        if self.last_prefix_match_count:
+                                            m2 = re.search(r"Llama\.generate:\s*(\d+\s*prefix[- ]?match[^\n]{0,200})", data, flags=re.I)
+                                            if m2:
+                                                self.last_prefix_snippet = m2.group(0)[:2000]
+                                            break
+                                    except Exception:
+                                        continue
+                            except Exception:
+                                pass
+
+                        # If still zero and we have a full_log_path, try running a child runner
+                        # that loads the model and emits native prints; append its output to full_log_path
+                        try:
+                            # First attempt: if a persistent helper is available, ask it to generate and
+                            # append its recent stdout/stderr tail into our full_log_path. This is the preferred
+                            # approach on Windows where native C-level prints may bypass Python-level capture.
+                            if self.last_prefix_match_count == 0 and full_log_path:
+                                try:
+                                    # try to use persistent helper client if present
+                                    from src.core.saiga_persistent_client import PersistentClient
+                                    client = PersistentClient()
+                                    # quick ping to ensure helper reachable
+                                    try:
+                                        ping_fn = getattr(client, 'ping', None)
+                                        if callable(ping_fn):
+                                            try:
+                                                ping = ping_fn()
+                                            except Exception:
+                                                ping = None
+                                        else:
+                                            ping = None
+                                    except Exception:
+                                        ping = None
+                                    if ping and ping.get('ok') is not False:
+                                        try:
+                                            # request generator and ask helper to append tail into our full_log_path
+                                            gen_fn_raw = getattr(client, 'generate_with_write', None)
+                                            gen_fn_typed: Callable[..., Any] | None = gen_fn_raw if callable(gen_fn_raw) else None
+                                            if gen_fn_typed is not None:
+                                                gen_fn_typed(prompt_with_system, gen_kwargs=gen_kwargs, write_path=full_log_path, timeout=60)
+                                        except Exception:
+                                            pass
+                                except Exception:
+                                    # persistent client not available or failed; will fallback to child runner
+                                    pass
+                            if self.last_prefix_match_count == 0 and full_log_path:
+                                try:
+                                    import subprocess
+                                    import json
+                                    import tempfile
+                                    runner = os.path.join(os.path.dirname(__file__), 'saiga_child_runner.py')
+                                    if os.path.exists(runner):
+                                        # prepare input json
+                                        tmpj = tempfile.NamedTemporaryFile(delete=False, suffix='.json', mode='w', encoding='utf-8')
+                                        json.dump({'prompt': prompt_with_system, 'gen_kwargs': gen_kwargs}, tmpj)
+                                        tmpj.flush()
+                                        tmpj.close()
+                                        cp = None
+                                        exc_info = None
+                                        try:
+                                            # record attempt to full_log_path
+                                            try:
+                                                with open(full_log_path, 'a', encoding='utf-8') as f:
+                                                    f.write('\n--- CHILD RUN ATTEMPT ---\n')
+                                                    f.write(f'RUNNER={runner}\nINPUT={tmpj.name}\n')
+                                                    try:
+                                                        f.flush()
+                                                    except Exception:
+                                                        pass
+                                                    try:
+                                                        os.fsync(f.fileno())
+                                                    except Exception:
+                                                        pass
+                                            except Exception:
+                                                pass
+                                            # run child and capture its stdout/stderr
+                                            cp = subprocess.run([sys.executable, runner, self.pretrained_path, tmpj.name, full_log_path], capture_output=True, timeout=120)
+                                        except Exception as e:
+                                            cp = None
+                                            exc_info = str(e)
+                                        # append child's stdout/stderr and any exception info to full_log_path
+                                        try:
+                                            with open(full_log_path, 'a', encoding='utf-8') as f:
+                                                f.write('\n--- CHILD STDOUT ---\n')
+                                                if cp is not None and getattr(cp, 'stdout', None):
+                                                    try:
+                                                        f.write(_safe_decode(getattr(cp, 'stdout', b'')))
+                                                    except Exception:
+                                                        f.write(str(getattr(cp, 'stdout', b'')))
+                                                f.write('\n--- CHILD STDERR ---\n')
+                                                if cp is not None and getattr(cp, 'stderr', None):
+                                                    try:
+                                                        f.write(_safe_decode(getattr(cp, 'stderr', b'')))
+                                                    except Exception:
+                                                        f.write(str(getattr(cp, 'stderr', b'')))
+                                                if exc_info:
+                                                    f.write('\n--- CHILD EXCEPTION ---\n')
+                                                    f.write(exc_info)
+                                                if cp is not None:
+                                                    try:
+                                                        f.write(f"\n--- CHILD RETURNCODE: {cp.returncode} ---\n")
+                                                    except Exception:
+                                                        pass
+                                                try:
+                                                    f.flush()
+                                                except Exception:
+                                                    pass
+                                                try:
+                                                    os.fsync(f.fileno())
+                                                except Exception:
+                                                    pass
+                                        except Exception:
+                                            pass
+                                        try:
+                                            os.unlink(tmpj.name)
+                                        except Exception:
+                                            pass
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+
+                        # Temporary debug dump to help diagnose missing prefix matches.
+                        try:
+                            from datetime import datetime, timezone
+                            os.makedirs(logs_dir, exist_ok=True)
+                            dbg_path = os.path.join(logs_dir, 'saiga_prefix_capture_debug.txt')
+                            snippet = (combined or '')[:2000].replace('\n', '\\n')
+                            try:
+                                with open(dbg_path, 'a', encoding='utf-8') as df:
+                                    df.write(f"{datetime.now(timezone.utc).isoformat()}\tstep={step_id}\tcount={self.last_prefix_match_count}\tlen={len(combined)}\tsnippet={snippet}\tfirst_snippet={self.last_prefix_snippet}\n")
+                                if not self.quiet:
+                                    try:
+                                        if self._log:
+                                            self._log.debug('saiga.debug_write', path=dbg_path, step=step_id, count=self.last_prefix_match_count, length=len(combined))
+                                        else:
+                                            logger.debug('saiga.debug_write %s step=%s count=%s len=%s', dbg_path, step_id, self.last_prefix_match_count, len(combined))
+                                    except Exception:
+                                        pass
+                            except Exception as e:
+                                if not self.quiet:
+                                    try:
+                                        if self._log:
+                                            self._log.warning('saiga.debug_write_failed', error=str(e))
+                                        else:
+                                            logger.warning('saiga.debug_write_failed %s', e)
+                                    except Exception:
+                                        pass
+                        except Exception as e:
+                            if not self.quiet:
+                                try:
+                                    if self._log:
+                                        self._log.warning('saiga.debug_prep_failed', error=str(e))
+                                    else:
+                                        logger.warning('saiga.debug_prep_failed %s', e)
+                                except Exception:
+                                    pass
+                    except Exception:
+                        self.last_prefix_match_count = 0
+                    # Temporary debug dump to help diagnose missing prefix matches.
+                    try:
+                        # explicit, robust debug write + stdout marker so we can locate file
+                        from datetime import datetime, timezone
+                        os.makedirs(logs_dir, exist_ok=True)
+                        dbg_path = os.path.join(logs_dir, 'saiga_prefix_capture_debug.txt')
+                        snippet = (combined or '')[:2000].replace('\n', '\\n')
+                        try:
+                            with open(dbg_path, 'a', encoding='utf-8') as df:
+                                df.write(f"{datetime.now(timezone.utc).isoformat()}\tstep={step_id}\tcount={self.last_prefix_match_count}\tlen={len(combined)}\tsnippet={snippet}\tfirst_snippet={self.last_prefix_snippet}\n")
+                            # print marker for immediate terminal visibility
+                            if not self.quiet:
+                                try:
+                                    if self._log:
+                                        self._log.debug('saiga.debug_write', path=dbg_path, step=step_id, count=self.last_prefix_match_count, length=len(combined))
+                                    else:
+                                        logger.debug('saiga.debug_write %s step=%s count=%s len=%s', dbg_path, step_id, self.last_prefix_match_count, len(combined))
+                                except Exception:
+                                    pass
+                        except Exception as e:
+                            # if file write fails, still log warning (structured)
+                            if not self.quiet:
+                                try:
+                                    if self._log:
+                                        self._log.warning('saiga.debug_write_failed', error=str(e))
+                                    else:
+                                        logger.warning('saiga.debug_write_failed %s', e)
+                                except Exception:
+                                    pass
+                    except Exception as e:
+                        if not self.quiet:
+                            try:
+                                if self._log:
+                                    self._log.warning('saiga.debug_prep_failed', error=str(e))
+                                else:
+                                    logger.warning('saiga.debug_prep_failed %s', e)
+                            except Exception:
+                                pass
+                except Exception:
+                    self.last_prefix_match_count = 0
+            except Exception:
+                try:
+                    _maybe_model = getattr(self, 'model', None)
+                    if callable(_maybe_model):
+                        out = _maybe_model(prompt=prompt_with_system, **gen_kwargs)  # type: ignore[call-arg]
+                    else:
+                        out = None
+                except Exception:
+                    out = None
+
+            # extract text (ensure a str even if the model returned a list-like structure)
+            text: str = ''
+            try:
+                if isinstance(out, dict):
+                    if 'choices' in out and len(out['choices']) > 0:
+                        val = out['choices'][0].get('text', '')
+                        if isinstance(val, list):
+                            text = '\n'.join(str(x) for x in val)
+                        else:
+                            text = str(val or '')
+                    else:
+                        val = out.get('text', '') or out.get('generated_text', '')
+                        if isinstance(val, list):
+                            text = '\n'.join(str(x) for x in val)
+                        else:
+                            text = str(val or '')
+                elif isinstance(out, str):
+                    text = out
+                else:
+                    text = str(out)
+            except Exception:
+                text = str(out) if out is not None else ''
+
+            token_logprobs: list[float] | None = None
+            heuristic_parsed = False
+            try:
+                if isinstance(out, dict):
+                    if 'choices' in out and len(out['choices']) > 0:
+                        c = out['choices'][0]
+                        if isinstance(c, dict) and 'logprobs' in c and isinstance(c['logprobs'], dict):
+                            tl = c['logprobs'].get('token_logprobs')
+                            if isinstance(tl, (list, tuple)) and len(tl) > 0:
+                                token_logprobs = [float(x) for x in tl if x is not None]
+                    if token_logprobs is None:
+                        for key in ('token_logprobs', 'token_scores', 'logprobs', 'scores'):
+                            val = out.get(key)
+                            if val is not None:
+                                if isinstance(val, (list, tuple)) and len(val) > 0:
+                                    try:
+                                        token_logprobs = [float(x) for x in val]
+                                        break
+                                    except Exception:
+                                        token_logprobs = None
+            except Exception:
+                token_logprobs = None
+
+            if not token_logprobs:
+                if out_text or err_text:
+                    txt = (out_text or '') + '\n' + (err_text or '')
+                    seqs = []
+                    for m in re.findall(r'\[([^\]]{20,500})\]', txt):
+                        nums = re.findall(r'-?\d+\.\d+', m)
+                        if nums and len(nums) >= 3:
+                            seqs.append([float(x) for x in nums])
+                    nums = re.findall(r'(?:-?\d+\.\d+[,\s]+){2,}-?\d+\.\d+', txt)
+                    for match in nums:
+                        found = re.findall(r'-?\d+\.\d+', match)
+                        if found and len(found) >= 3:
+                            seqs.append([float(x) for x in found])
+                    if seqs:
+                        token_logprobs = max(seqs, key=len)
+                        heuristic_parsed = True
+
+            if token_logprobs and len(token_logprobs) > 0:
+                provider = getattr(self, '_surprisal_provider', None)
+                if provider is None and SurprisalProvider is not None:
+                    try:
+                        provider = self._surprisal_provider = SurprisalProvider()
+                    except Exception:
+                        provider = None
+                if provider is not None:
+                    sp, src, reason = provider.from_token_logprobs(token_logprobs, source_hint=('heuristic' if heuristic_parsed else 'llama_cpp'))
+                    self.last_surprise = sp
+                    self.last_surprise_source = src
+                    self.last_surprise_reason = reason
+                else:
+                    sp = compute_surprisal_from_logprobs(token_logprobs)
+                    if sp is None:
+                        self.last_surprise = None
+                        self.last_surprise_reason = 'invalid_logprobs'
+                        self.last_surprise_source = 'none'
+                    else:
+                        self.last_surprise = float(sp)
+                        self.last_surprise_reason = 'ok'
+                        self.last_surprise_source = 'heuristic' if heuristic_parsed else 'llama_cpp'
+            else:
+                try:
+                    if self.model is not None and hasattr(self.model, 'eval_logits') and hasattr(self.model, 'logits_to_logprobs') and text:
+                        try:
+                            _tokenize = getattr(self.model, 'tokenize', None)
+                            if callable(_tokenize):
+                                prompt_tokens = _tokenize(prompt_with_system)  # type: ignore[call-arg]
+                            else:
+                                prompt_tokens = None
+                        except Exception:
+                            try:
+                                _tokenize = getattr(self.model, 'tokenize', None)
+                                if callable(_tokenize):
+                                    prompt_tokens = _tokenize(prompt_with_system.encode('utf-8'))  # type: ignore[call-arg]
+                                else:
+                                    prompt_tokens = None
+                            except Exception:
+                                prompt_tokens = None
+                        try:
+                            _tokenize = getattr(self.model, 'tokenize', None)
+                            if callable(_tokenize):
+                                gen_tokens = _tokenize(text)  # type: ignore[call-arg]
+                            else:
+                                gen_tokens = None
+                        except Exception:
+                            try:
+                                _tokenize = getattr(self.model, 'tokenize', None)
+                                if callable(_tokenize):
+                                    gen_tokens = _tokenize(text.encode('utf-8'))  # type: ignore[call-arg]
+                                else:
+                                    gen_tokens = None
+                            except Exception:
+                                gen_tokens = None
+
+                        if prompt_tokens and gen_tokens:
+                            N = 128
+                            gen_tail = list(gen_tokens)[-N:]
+                            seq = list(prompt_tokens) + list(gen_tail)
+                            try:
+                                if callable(getattr(self.model, 'eval', None)):
+                                    self.model.eval(seq)
+                            except Exception as e:
+                                logger.debug('Saiga.eval(seq) failed: %s', e)
+                            logits = None
+                            if self.model is not None and hasattr(self.model, 'scores'):
+                                try:
+                                    logits = getattr(self.model, 'scores', None)
+                                except Exception:
+                                    logits = None
+                            if logits is None:
+                                try:
+                                    dq = getattr(self.model, 'eval_logits', None)
+                                    if dq is not None and hasattr(dq, '__len__') and len(dq) > 0:
+                                        logits = dq[0]
+                                except Exception:
+                                    logits = None
+
+                            if logits is not None:
+                                try:
+                                    _l2lp = getattr(self.model, 'logits_to_logprobs', None)
+                                    if self.model is not None and callable(_l2lp):
+                                        try:
+                                            logprob_matrix = _l2lp(logits)  # type: ignore[call-arg]
+                                        except Exception:
+                                            logprob_matrix = None
+                                    else:
+                                        logprob_matrix = None
+                                    probs = []
+                                    prompt_len = len(prompt_tokens)
+                                    for idx, tok in enumerate(gen_tail):
+                                        pos = prompt_len + idx
+                                        pred_idx = pos - 1
+                                        try:
+                                            lp_row = logprob_matrix[pred_idx]
+                                            lp_val = lp_row[int(tok)]
+                                            probs.append(float(lp_val))
+                                        except Exception:
+                                            continue
+                                    if probs:
+                                        provider = getattr(self, '_surprisal_provider', None)
+                                        if provider is None and SurprisalProvider is not None:
+                                            try:
+                                                provider = self._surprisal_provider = SurprisalProvider()
+                                            except Exception:
+                                                provider = None
+                                        if provider is not None and probs:
+                                            sp, src, reason = provider.from_token_logprobs(probs, source_hint='llama_cpp.eval_logits')
+                                            self.last_surprise = sp
+                                            self.last_surprise_source = src
+                                            self.last_surprise_reason = reason if reason != 'ok' else 'ok'
+                                        else:
+                                            sp = compute_surprisal_from_logprobs(probs)
+                                            if sp is not None:
+                                                self.last_surprise = float(sp)
+                                                self.last_surprise_source = 'llama_cpp.eval_logits'
+                                                self.last_surprise_reason = 'ok'
+                                            else:
+                                                self.last_surprise = None
+                                                self.last_surprise_reason = 'invalid_eval_logprobs'
+                                                self.last_surprise_source = 'none'
+                                    else:
+                                        self.last_surprise = None
+                                        self.last_surprise_source = 'none'
+                                        self.last_surprise_reason = 'no_probs_collected'
+                                except Exception as e:
+                                    logger.debug('Saiga logprobs processing failed: %s', e)
+                                    self.last_surprise = None
+                                    self.last_surprise_source = 'none'
+                            else:
+                                self.last_surprise = None
+                                self.last_surprise_source = 'none'
+                        else:
+                            self.last_surprise = None
+                            self.last_surprise_source = 'none'
+                    else:
+                        self.last_surprise = None
+                        self.last_surprise_source = 'none'
+                except Exception as e:
+                    logger.debug('Saiga eval_logits fallback failed: %s', e)
+                    self.last_surprise = None
+                    self.last_surprise_source = 'none'
+
+            try:
+                from config import LOG_BEHAVIOR_CHANGES
+                if LOG_BEHAVIOR_CHANGES and not self.quiet:
+                    try:
+                        if self._log:
+                            self._log.debug('saiga.raw_output', length=len(text or ''), prefix_match_count=getattr(self, 'last_prefix_match_count', 0))
+                        else:
+                            logger.debug('saiga.raw_output len=%d prefix_match_count=%d', len(text or ''), getattr(self, 'last_prefix_match_count', 0))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        # --- Persist detailed per-generation metrics (best-effort) with optional CSV disable ---
+        try:
+            import csv, json, datetime as _dt
+            disable_detailed = os.getenv('ONT_DISABLE_DETAILED_METRICS_CSV', '0') in ('1','true','True')
+            token_count = 0
+            token_mean: float | None = None
+            try:
+                if token_logprobs:
+                    token_count = len(token_logprobs)
+                    if token_count:
+                        token_mean = float(sum(token_logprobs) / token_count)
+            except Exception:
+                token_count = 0
+                token_mean = None
+            gp = {}
+            try:
+                gp = params if isinstance(params, dict) else {}
+            except Exception:
+                gp = {}
+            safe_surprise: float | str = ''
+            try:
+                if getattr(self, 'last_surprise', None) is not None:
+                    safe_surprise = float(self.last_surprise)  # type: ignore[arg-type]
+            except Exception:
+                safe_surprise = ''
+            if not disable_detailed:
+                metrics_path = os.path.join(logs_dir, 'metrics_detailed.csv')
+                write_header = not os.path.exists(metrics_path)
+                os.makedirs(os.path.dirname(metrics_path), exist_ok=True)
+                with open(metrics_path, 'a', newline='', encoding='utf-8') as mf:
+                    writer = csv.writer(mf)
+                    if write_header:
+                        metrics_header = ['timestamp','step_id','model','surprise','surprise_source','surprise_reason','prefix_match_count','prefix_snippet','token_count','token_logprob_mean','gen_params']
+                        writer.writerow(metrics_header)
+                    writer.writerow([
+                        _dt.datetime.now().isoformat(),
+                        str(step_id) if step_id is not None else '',
+                        getattr(self, 'pretrained_path', '') or '',
+                        safe_surprise,
+                        getattr(self, 'last_surprise_source', ''),
+                        getattr(self, 'last_surprise_reason', ''),
+                        int(getattr(self, 'last_prefix_match_count', 0)),
+                        (getattr(self, 'last_prefix_snippet', '') or '')[:2000],
+                        int(token_count),
+                        '' if token_mean is None else f"{token_mean}",
+                        json.dumps(gp, ensure_ascii=False)
+                    ])
+                    try:
+                        mf.flush()
+                    except Exception:
+                        pass
+                    try:
+                        os.fsync(mf.fileno())
+                    except Exception:
+                        pass
+            # Always emit structured metrics event
+            try:
+                if getattr(self, '_log', None):
+                    self._log.log_metric_row({
+                        'event': 'metrics.generation.detail',
+                        'ts': _dt.datetime.now().isoformat(),
+                        'backend': 'saiga',
+                        'step_id': str(step_id) if step_id is not None else '',
+                        'model': getattr(self, 'pretrained_path', '') or '',
+                        'surprise': safe_surprise if safe_surprise != '' else None,
+                        'surprise_source': getattr(self, 'last_surprise_source', ''),
+                        'surprise_reason': getattr(self, 'last_surprise_reason', ''),
+                        'prefix_match_count': int(getattr(self, 'last_prefix_match_count', 0)),
+                        'prefix_snippet': (getattr(self, 'last_prefix_snippet', '') or '')[:2000],
+                        'token_count': int(token_count),
+                        'token_logprob_mean': None if token_mean is None else float(token_mean),
+                        'gen_params': gp,
+                    })
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        return self._clean_response(text or '')
+
+    def _try_persistent_helper(self, prompt_with_system: str, gen_kwargs: dict[str, Any], full_log_path: str, step_id: Optional[str]) -> tuple[Any, str] | None:
+        """Attempt to invoke persistent helper or child runner to force native prints.
+        Returns (out_obj, extra_text) if successful, else None.
+        """
+        try:
+            import importlib as _importlib, subprocess, json, tempfile, time
+            # overall timeout budget for helper logic
+            try:
+                helper_timeout = int(os.getenv('ONT_PERSISTENT_HELPER_TIMEOUT', '25'))
+            except Exception:
+                helper_timeout = 25
+            helper_timeout = max(3, min(helper_timeout, 60))
+            deadline = time.time() + helper_timeout
+            PersistentClient = None
+            try:
+                ph_client_mod = _importlib.import_module('src.core.saiga_persistent_client')
+                PersistentClient = getattr(ph_client_mod, 'PersistentClient', None)
+            except Exception:
+                PersistentClient = None
+            out: Any = None
+            out_text: str = ''
+            # Phase 1: persistent helper client path
+            if PersistentClient is not None and time.time() < deadline:
+                try:
+                    ph_host = os.environ.get('PERSISTENT_HELPER_HOST', '127.0.0.1')
+                    ph_port_raw = os.environ.get('PERSISTENT_HELPER_PORT', '5005')
+                    try:
+                        ph_port = int(ph_port_raw)
+                    except Exception:
+                        ph_port = 5005
+                    try:
+                        pc = PersistentClient(host=ph_host, port=ph_port)
+                    except Exception:
+                        pc = None
+                    if pc is not None and time.time() < deadline:
+                        ping_fn = getattr(pc, 'ping', None)
+                        pingr = None
+                        try:
+                            if callable(ping_fn):
+                                remaining = max(1, int(deadline - time.time()))
+                                # Some implementations may accept timeout; ignore if not
+                                try:
+                                    pingr = ping_fn(timeout=min(3, remaining))  # type: ignore[arg-type]
+                                except TypeError:
+                                    pingr = ping_fn()
+                            else:
+                                pingr = None
+                        except Exception:
+                            pingr = None
+                        if pingr and isinstance(pingr, dict) and pingr.get('ok') and time.time() < deadline:
+                            gen_fn = getattr(pc, 'generate_with_write', None)
+                            if callable(gen_fn):
+                                try:
+                                    remaining = max(1, int(deadline - time.time()))
+                                    genr = gen_fn(prompt_with_system, gen_kwargs=gen_kwargs, write_path=full_log_path, id=step_id, timeout=remaining)
+                                except TypeError:
+                                    # fallback if no timeout param
+                                    try:
+                                        genr = gen_fn(prompt_with_system, gen_kwargs=gen_kwargs, write_path=full_log_path, id=step_id)
+                                    except Exception:
+                                        genr = None
+                                except Exception:
+                                    genr = None
+                                if isinstance(genr, dict) and genr.get('repr'):
+                                    out = {'_persistent_repr': genr.get('repr')}
+                                    out_text = str(genr.get('repr'))
+                                    return out, out_text
+                except Exception:
+                    pass
+            # Phase 2: fallback child runner respecting remaining budget
+            if time.time() >= deadline:
+                return None
+            try:
+                runner = os.path.join(os.path.dirname(__file__), 'saiga_child_runner.py')
+                if os.path.exists(runner):
+                    tmpj = tempfile.NamedTemporaryFile(delete=False, suffix='.json', mode='w', encoding='utf-8')
+                    json.dump({'prompt': prompt_with_system, 'gen_kwargs': gen_kwargs}, tmpj)
+                    tmpj.flush(); tmpj.close()
+                    try:
+                        remaining = max(1, int(deadline - time.time()))
+                        cp = subprocess.run([sys.executable, runner, self.pretrained_path, tmpj.name, full_log_path], capture_output=True, timeout=remaining)
+                    except Exception:
+                        cp = None
+                    child_stdout = _safe_decode(getattr(cp, 'stdout', b'')) if cp is not None else ''
+                    child_stderr = _safe_decode(getattr(cp, 'stderr', b'')) if cp is not None else ''
+                    try:
+                        with open(full_log_path, 'a', encoding='utf-8') as f:
+                            f.write('\n--- CHILD-FORCE STDOUT ---\n'); f.write(child_stdout or '')
+                            f.write('\n--- CHILD-FORCE STDERR ---\n'); f.write(child_stderr or '')
+                            try:
+                                f.flush(); os.fsync(f.fileno())
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                    combined_child = (child_stdout or '') + '\n' + (child_stderr or '')
+                    try:
+                        found_child: list[int] = []
+                        for m in re.finditer(r"Llama\.generate:\s*(\d+)\s*prefix[- ]?match", combined_child, flags=re.I):
+                            try:
+                                found_child.append(int(m.group(1)))
+                            except Exception:
+                                continue
+                        if found_child:
+                            try:
+                                self.last_prefix_match_count = int(sum(found_child))
+                            except Exception:
+                                self.last_prefix_match_count = int(found_child[0]) if found_child else 0
+                            try:
+                                m2 = re.search(r"(.{0,200}Llama\.generate:\s*\d+\s*prefix[- ]?match.*)", combined_child, flags=re.I)
+                                if m2 is not None:
+                                    self.last_prefix_snippet = m2.group(0)[:2000]
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                    return out, combined_child
+            except Exception:
+                pass
+        except Exception:
+            return None
+        return None

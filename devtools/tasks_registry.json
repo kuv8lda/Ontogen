@@ -1,0 +1,284 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": 1,
+      "title": "Inventory remaining internal print statements",
+      "description": "Search entire repo for print( usages to classify which are internal diagnostics vs UX. Exclude already migrated files (memory.py, saiga_backend.py, brain.py, src/core/core.py).",
+      "status": "completed"
+    },
+    {
+      "id": 2,
+      "title": "Replace prints in runner scripts",
+      "description": "Convert diagnostic prints in run_ontogen.py and any saiga_* runner to structured logging, keep user interaction prompts.",
+      "status": "completed"
+    },
+    {
+      "id": 3,
+      "title": "Replace prints in maintenance/diagnostic scripts",
+      "description": "For scripts under scripts/ and tools that are not direct UX, migrate internal prints to LoggingPort.",
+      "status": "not-started"
+    },
+    {
+      "id": 4,
+      "title": "Document boundary UX vs internal logging",
+      "description": "Add short doc or README section clarifying which prints remain and why.",
+      "status": "not-started"
+    },
+    {
+      "id": 5,
+      "title": "Migrate CSV metrics to LoggingPort (Task 80)",
+      "description": "Refactor metrics_detailed.csv writes in saiga_backend to log_metric_row events with parity.",
+      "status": "not-started"
+    },
+    {
+      "id": 6,
+      "title": "Introduce SurprisalPort",
+      "description": "Define interface in ports and adapt backends to supply surprisal via port, deprecating direct field access later.",
+      "status": "not-started"
+    },
+    {
+      "id": 7,
+      "title": "Extract PromptBuilderPort",
+      "description": "Move prompt assembly logic from core orchestrator to dedicated port/adapter.",
+      "status": "not-started"
+    },
+    {
+      "id": 8,
+      "title": "Extract ResponseCleanerPort",
+      "description": "Encapsulate output post-processing/filters.",
+      "status": "not-started"
+    },
+    {
+      "id": 9,
+      "title": "Formalize EmbeddingProvider port",
+      "description": "Add interface for semantic embeddings; adapt memory module to use it.",
+      "status": "not-started"
+    },
+    {
+      "id": 10,
+      "title": "Orchestrator decomposition",
+      "description": "Break core loop into adapters/services aligning with hexagonal architecture phases.",
+      "status": "not-started"
+    },
+    {
+      "id": 11,
+      "title": "Implement redaction & sensitive data filtering",
+      "description": "Add redaction layer before logging or memory storage.",
+      "status": "not-started"
+    },
+    {
+      "id": 12,
+      "title": "Step/id propagation for events",
+      "description": "Ensure each cycle/log event carries consistent step_id/correlation_id.",
+      "status": "not-started"
+    },
+    {
+      "id": 13,
+      "title": "Metrics consolidation doc",
+      "description": "Create doc mapping old CSV fields to new structured events.",
+      "status": "not-started"
+    },
+    {
+      "id": 14,
+      "title": "Implement Dependency Guard",
+      "description": "Add lightweight module to detect circular imports / optional dependency availability early, fail gracefully.",
+      "status": "not-started"
+    },
+    {
+      "id": 15,
+      "title": "Deprecation README for proxies",
+      "description": "Add README (deprecation) clarifying proxy shim files purpose and planned removal phases.",
+      "status": "not-started"
+    },
+    {
+      "id": 16,
+      "title": "Consolidate memory maintenance tools",
+      "description": "Merge scattered memory_maintenance / diagnostics scripts into single tool with subcommands.",
+      "status": "not-started"
+    },
+    {
+      "id": 17,
+      "title": "Novelty edge-case tests",
+      "description": "Add tests for repeated inputs, near-duplicates, empty/whitespace, very long text, non‑UTF sequences.",
+      "status": "not-started"
+    },
+    {
+      "id": 18,
+      "title": "Tests degraded mode (no deps)",
+      "description": "Simulate absence of transformers/torch and assert graceful fallback paths.",
+      "status": "not-started"
+    },
+    {
+      "id": 19,
+      "title": "Sentiment fallback tests",
+      "description": "Test pipeline failure → neutral sentiment path and logging.",
+      "status": "not-started"
+    },
+    {
+      "id": 20,
+      "title": "Structured step event",
+      "description": "Emit structured event at each loop iteration with correlation id and timing.",
+      "status": "not-started"
+    },
+    {
+      "id": 21,
+      "title": "Generation timeout control",
+      "description": "Introduce timeout / cancellation wrapper around long model generations.",
+      "status": "not-started"
+    },
+    {
+      "id": 22,
+      "title": "Embedding cache layer",
+      "description": "Add in‑process LRU cache for recent embedding requests behind EmbeddingProvider.",
+      "status": "not-started"
+    },
+    {
+      "id": 23,
+      "title": "TF-IDF rebuild heuristic refine",
+      "description": "Refine rebuild triggers (threshold counts, time-based, size growth) with metrics.",
+      "status": "not-started"
+    },
+    {
+      "id": 24,
+      "title": "External model retry policy",
+      "description": "Add limited exponential backoff for transient HF pipeline / llama load errors.",
+      "status": "not-started"
+    },
+    {
+      "id": 25,
+      "title": "Graceful shutdown hooks",
+      "description": "Implement hooks for background threads (tfidf rebuild) to flush & join cleanly.",
+      "status": "not-started"
+    },
+    {
+      "id": 26,
+      "title": "Adapter healthchecks",
+      "description": "Expose simple health() on BrainBackend, MemoryPort, EmbeddingProvider returning status dict.",
+      "status": "not-started"
+    },
+    {
+      "id": 27,
+      "title": "Improve intent classifier",
+      "description": "Modular classifier with rule + embedding similarity, prepare for future ML model.",
+      "status": "not-started"
+    },
+    {
+      "id": 28,
+      "title": "Memory deduplication",
+      "description": "Detect and avoid storing identical (or near duplicate) memory entries.",
+      "status": "not-started"
+    },
+    {
+      "id": 29,
+      "title": "Memory schema versioning",
+      "description": "Introduce schema_version metadata and migration stub.",
+      "status": "not-started"
+    },
+    {
+      "id": 30,
+      "title": "Response filter cleanup",
+      "description": "Remove duplicated response cleaning logic from Brain after ResponseCleanerPort extraction.",
+      "status": "not-started"
+    },
+    {
+      "id": 31,
+      "title": "Saiga adapter factory",
+      "description": "Unify saiga runners into a single BrainBackend adapter; mark legacy runners deprecated.",
+      "status": "not-started"
+    },
+    {
+      "id": 32,
+      "title": "Relocate experimental scripts",
+      "description": "Move diagnostic/experimental scripts into scripts/experimental with README classification.",
+      "status": "not-started"
+    },
+    {
+      "id": 33,
+      "title": "Consolidation decisions doc",
+      "description": "Document before/after consolidation (memory, saiga, proxies) for traceability.",
+      "status": "not-started"
+    },
+    {
+      "id": 34,
+      "title": "Proxy deprecation markers",
+      "description": "Insert deprecation warnings/comments inside proxy modules (brain.py, memory.py).",
+      "status": "not-started"
+    },
+    {
+      "id": 35,
+      "title": "Codebase static scan",
+      "description": "Automated scan for unused modules, duplicate functions, dead code references.",
+      "status": "not-started"
+    },
+    {
+      "id": 36,
+      "title": "Redaction policy doc",
+      "description": "Define what data must be redacted before logging/memory (PII placeholders).",
+      "status": "not-started"
+    },
+    {
+      "id": 37,
+      "title": "Add healthcheck script",
+      "description": "Unified script invoking adapter health() to produce JSON status.",
+      "status": "not-started"
+    },
+    {
+      "id": 38,
+      "title": "Retry instrumentation metrics",
+      "description": "Log retry counts / backoff decisions for observability.",
+      "status": "not-started"
+    },
+    {
+      "id": 39,
+      "title": "Embed caching metrics",
+      "description": "Log cache hit/miss, eviction counts for EmbeddingProvider cache.",
+      "status": "not-started"
+    },
+    {
+      "id": 40,
+      "title": "Timeout metrics",
+      "description": "Emit events when generation near/over threshold to tune defaults.",
+      "status": "not-started"
+    },
+    {
+      "id": 41,
+      "title": "Refactor print diagnostics scripts",
+      "description": "Migrate key maintenance scripts still using print to LoggingPort (subset of Task 3).",
+      "status": "not-started"
+    },
+    {
+      "id": 42,
+      "title": "Central logging bootstrap refactor",
+      "description": "Replace ad-hoc logging.basicConfig in runner with unified bootstrap util.",
+      "status": "not-started"
+    },
+    {
+      "id": 43,
+      "title": "Add correlation id propagation",
+      "description": "Ensure correlation id flows through BrainBackend -> Memory -> logs.",
+      "status": "not-started"
+    },
+    {
+      "id": 44,
+      "title": "Improve TF-IDF performance",
+      "description": "Assess vectorizer parameters, possible incremental update to avoid full rebuilds.",
+      "status": "not-started"
+    },
+    {
+      "id": 45,
+      "title": "Task guard implementation",
+      "description": "Introduce repository-level guard to prevent accidental deletion of existing tasks (JSON registry + update script + pre-commit hook).",
+      "status": "completed"
+    },
+    {
+      "id": 46,
+      "title": "Integrate pre-commit validation",
+      "description": "Add (future) pre-commit config to invoke validate_tasks_registry.py on task list updates.",
+      "status": "not-started"
+    }
+  ],
+  "last_update": "2025-09-07T14:17:59.447793Z",
+  "task_count": 46,
+  "hash": "f94a1af0ae3e11d511823db7f5d795f62a94c7db033ac450a037d718d5ffcb23"
+}

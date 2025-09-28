@@ -1,0 +1,15 @@
+[project]
+name = "ontogen"
+version = "0.0.1"
+description = "Ontogen project"
+requires-python = ">=3.10"
+authors = [ { name = "Ontogen Team" } ]
+dependencies = [
+	"numpy>=1.24",
+	"pandas>=1.5",
+	"plotly>=5.0",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"

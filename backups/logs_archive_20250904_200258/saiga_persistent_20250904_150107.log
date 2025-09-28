@@ -1,0 +1,6 @@
+[PersistentRunner] Starting at 2025-09-04T15:01:07.502928+00:00 port=5672 dry=True
+[PersistentRunner] Dry mode - skipping model load
+127.0.0.1 - - [04/Sep/2025 20:01:09] "GET /health HTTP/1.1" 200 -
+[PersistentRunner] connection from ('127.0.0.1', 52477)
+[PersistentRunner] connection from ('127.0.0.1', 52478)
+[PersistentRunner] generate id=None prompt_len=5 gen_kwargs=[]
