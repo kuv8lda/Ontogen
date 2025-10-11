@@ -27,12 +27,14 @@ logs/
 *.csv
 *.jsonl
 !docs/*.csv
+logs/dyn_analysis/
+logs/tuning/
 
 # Data & model artifacts
 memory_backups/
-data/memory_db/
-data/memory_db_backup*/
-data/pretrained/
+data/
+# General backups & archives
+backups/
 # keep training_data source, ignore large generated shards
 # (adjust pattern if needed)
 # data/training_data/generated/
@@ -58,5 +60,10 @@ exports/
 
 # Parameter sweeps & scenario outputs
 scenario_outputs/
+scripts/dynamics_scenarios/output/
+
+# Temporary analysis artifacts
+tmp/
+scratch/
 
 # Allow explicit inclusion overrides via ! if needed later
