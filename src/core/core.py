@@ -1306,7 +1306,11 @@ class OntogenSystem:
                                 gen_params[k] = getattr(b, k)
                 except Exception:
                     gen_params = {}
-                mapping_version = 'v2' if os.getenv('ONT_GEN_MAPPING_V2','0') in ('1','true','True') else 'v1'
+                try:
+                    from . import feature_flags as _ff  # type: ignore
+                    mapping_version = 'v2' if _ff.gen_mapping_v2() else 'v1'
+                except Exception:
+                    mapping_version = 'v2' if os.getenv('ONT_GEN_MAPPING_V2','0') in ('1','true','True') else 'v1'
                 _em.emit(
                     step=getattr(self, 'learning_cycles', None),
                     novelty=getattr(self, '_last_novelty', None),
