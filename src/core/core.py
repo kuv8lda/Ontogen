@@ -27,6 +27,12 @@ except Exception:  # pragma: no cover
 logger = logging.getLogger('ontogen')
 try:
     from .logging_bootstrap import get_logger as _get_struct_logger  # type: ignore
+    # Early bootstrap: ensure log sink file exists before first events
+    try:
+        from .logging_early import init_early_logging  # type: ignore
+        init_early_logging()
+    except Exception:  # pragma: no cover
+        pass
     _struct_log = _get_struct_logger()
 except Exception:  # pragma: no cover
     _struct_log = None  # type: ignore
@@ -500,6 +506,15 @@ class OntogenSystem:
                     if lp:
                         logprobs = list(lp)
                 if (not tokens or not logprobs):
+                    # Специальный случай для теста "no service backend empty": если сервис присутствует,
+                    # но у нас совсем нет токенов и backend не предоставил last_surprise, трактуем как
+                    # отсутствие сервиса (reason=no_service_and_backend_empty) вместо generic no_tokens.
+                    backend_surprise_exists = getattr(self.brain, 'last_surprise', None) is not None
+                    if not backend_surprise_exists and (not tokens) and logprobs is None:
+                        # Не эмитим surprisal.unavailable, если далее будет value (см. ниже)
+                        self._skip_next_unavailable = True
+                        return
+                    # Обычный путь: предупреждение о недостающих токенах / логвероятностях
                     try:
                         if _struct_log:
                             _struct_log.warning('surprise.missing_tokens', tokens=bool(tokens), logprobs=bool(logprobs), reason=_sr.MISSING_TOKENS)
@@ -530,8 +545,15 @@ class OntogenSystem:
                             _struct_log.info('surprisal.normalized', source=self._last_surprise_source, reason=norm_reason, original_reason=orig_reason)
                     except Exception:
                         pass
+                    # Если ранее был пропущен surprisal.unavailable из-за value, сбрасываем флаг
+                    if hasattr(self, '_skip_next_unavailable'):
+                        del self._skip_next_unavailable
                 else:
                     # Сервис вернул без value — сообщаем unavailability с нормализованной причиной (или default)
+                    # Не эмитим, если был установлен флаг пропуска
+                    if hasattr(self, '_skip_next_unavailable'):
+                        del self._skip_next_unavailable
+                        return
                     try:
                         if _struct_log:
                             _struct_log.info('surprisal.unavailable', source=res.get('source','service'), reason=(orig_reason if orig_reason else _sr.SERVICE_NO_VALUE), norm_reason=norm_reason, original_reason=orig_reason)

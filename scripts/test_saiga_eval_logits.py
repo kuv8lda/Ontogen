@@ -22,16 +22,38 @@ out_path = os.path.abspath(out_path)
 model_path = SAIGA_MODEL_PATH or os.path.join(os.path.dirname(__file__), '..', 'data', 'pretrained', 'model-q4_K.gguf')
 model_path = os.path.abspath(model_path)
 
-b = SaigaBrain(pretrained_path=model_path)
-text = b.think('Привет, скажи тестовую фразу коротко.')
+_MODEL_ABSENT = not os.path.exists(model_path)
 
-with open(out_path, 'a', encoding='utf-8') as f:
-    f.write(f"{datetime.now(timezone.utc).isoformat()}\n")
-    f.write(f"response={text}\n")
-    f.write(f"last_surprise={b.last_surprise}\n")
-    f.write(f"last_surprise_source={b.last_surprise_source}\n")
-    f.write(f"last_surprise_reason={b.last_surprise_reason}\n")
-    f.write(f"last_prefix_match_count={b.last_prefix_match_count}\n")
-    f.write('\n')
+if _MODEL_ABSENT:
+    # Попытка корректного skip в pytest
+    try:
+        import pytest  # type: ignore
+        pytest.skip(f"Saiga model not found at {model_path}", allow_module_level=True)
+    except Exception:
+        print(f"SKIP: Saiga model not found at {model_path}; test body not executed.")
+else:
+    try:
+        b = SaigaBrain(pretrained_path=model_path)
+        text = b.think('Привет, скажи тестовую фразу коротко.')
+    except FileNotFoundError:
+        try:
+            import pytest  # type: ignore
+            pytest.skip(f"SaigaBrain could not initialize with model {model_path}", allow_module_level=True)
+        except Exception:
+            print(f"SKIP: SaigaBrain could not initialize with model {model_path}")
+        b = None
+        text = None
 
-print('done ->', out_path)
+if not _MODEL_ABSENT and b is not None:
+    try:
+        with open(out_path, 'a', encoding='utf-8') as f:
+            f.write(f"{datetime.now(timezone.utc).isoformat()}\n")
+            f.write(f"response={text}\n")
+            f.write(f"last_surprise={getattr(b,'last_surprise',None)}\n")
+            f.write(f"last_surprise_source={getattr(b,'last_surprise_source',None)}\n")
+            f.write(f"last_surprise_reason={getattr(b,'last_surprise_reason',None)}\n")
+            f.write(f"last_prefix_match_count={getattr(b,'last_prefix_match_count',None)}\n")
+            f.write('\n')
+        print('done ->', out_path)
+    except Exception as e:  # pragma: no cover
+        print(f"WARN: failed to write saiga eval log: {e}")

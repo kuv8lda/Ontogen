@@ -78,14 +78,31 @@ def get_logger() -> LoggingPort:
         if os.getenv('ONT_LOG_DISABLE_CONSOLE', '0') not in ('1', 'true', 'True'):
             delegates.append(ConsoleLoggingAdapter())
         if os.getenv('ONT_LOG_DISABLE_FILE', '0') not in ('1', 'true', 'True'):
+            file_added = False
             try:
                 delegates.append(FileLoggingAdapter())
-            except Exception:
-                # ignore file adapter errors
-                pass
+                file_added = True
+            except Exception as e:
+                # Emit diagnostic so tests can see root cause
+                try:
+                    print('{"level":"ERROR","msg":"file_adapter.init_failed","err":"%s"}' % str(e).replace('"','\\"'))
+                except Exception:
+                    pass
+            # Second attempt (defensive) if first failed (maybe race creating dir) 
+            if not file_added:
+                try:
+                    delegates.append(FileLoggingAdapter())
+                except Exception:
+                    pass
         if not delegates:
             delegates.append(ConsoleLoggingAdapter())
         _logger_singleton = delegates[0] if len(delegates) == 1 else _BroadcastLogger(delegates)
         return _logger_singleton
 
-__all__ = ['get_logger']
+def _reset_logger_for_tests() -> None:  # pragma: no cover - utility for tests
+    """Reset singleton so tests can reinitialize adapters (e.g. after env var changes)."""
+    global _logger_singleton
+    with _lock:
+        _logger_singleton = None
+
+__all__ = ['get_logger', '_reset_logger_for_tests']

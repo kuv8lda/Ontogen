@@ -1,0 +1,62 @@
+# Python / Build
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.dll
+.build/
+.eggs/
+*.egg-info/
+.dist/
+.env
+.venv
+venv/
+ontogen_env/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs & runtime outputs
+logs/
+*.log
+*.csv
+*.jsonl
+!docs/*.csv
+
+# Data & model artifacts
+memory_backups/
+data/memory_db/
+data/memory_db_backup*/
+data/pretrained/
+# keep training_data source, ignore large generated shards
+# (adjust pattern if needed)
+# data/training_data/generated/
+
+# Caches
+.cache/
+pytest_cache/
+.mypy_cache/
+
+# Reports / coverage
+htmlcov/
+.coverage*
+coverage.xml
+
+# Local scripts temp
+scripts/*_tmp.py
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Experimental exports
+exports/
+
+# Parameter sweeps & scenario outputs
+scenario_outputs/
+
+# Allow explicit inclusion overrides via ! if needed later

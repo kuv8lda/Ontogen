@@ -27,6 +27,19 @@ class PersistentClient:
         self.timeout = timeout
 
     def _send(self, payload: dict) -> dict:
+        # Dynamic gating logic:
+        # 1. Explicit enable via ONT_ENABLE_PERSISTENT_CLIENT overrides everything.
+        # 2. Disable if ONT_DISABLE_PERSISTENT_CLIENT is truthy (1,true,yes) OR running under pytest
+        #    (detected by PYTEST_CURRENT_TEST) without explicit enable flag.
+        disable_raw = os.environ.get('ONT_DISABLE_PERSISTENT_CLIENT', '')
+        enable_raw = os.environ.get('ONT_ENABLE_PERSISTENT_CLIENT', '')
+        truthy = {'1','true','yes','on','enable','enabled'}
+        enable = enable_raw.lower() in truthy
+        disable_env = disable_raw and disable_raw.lower() in truthy
+        under_pytest = 'PYTEST_CURRENT_TEST' in os.environ
+        if not enable and (disable_env or (under_pytest and not disable_env)):
+            reason = 'ONT_DISABLE_PERSISTENT_CLIENT' if disable_env else 'auto_disabled_under_pytest'
+            return {'ok': False, 'error': 'disabled', 'reason': reason}
         attempts = 2
         backoff = 0.15
         last_err = None

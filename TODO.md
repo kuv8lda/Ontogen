@@ -1,173 +1,180 @@
-# Ontogen TODO (2025-09-09)
+# Ontogen TODO (2025-10-11)
 
-Фокус: в порядке приоритета — 1) стабильность, 2) устойчивость (resilience), 3) безопасность, 4) наблюдаемость, 5) корректность моделей состояний, 6) удобство/скорость разработки, 7) визуализации/аналитика.
+Фокус (приоритеты): 1) Стабильность/безопасность данных 2) Наблюдаемость 3) Управляемость (фич-флаги / rollback) 4) Архитектурная ясность 5) Аналитика/визуализации 6) Dev speed 7) Исследования.
 
-Статусы: PENDING / IN_PROGRESS / BLOCKED / DONE / DEFERRED.
+Статусы: PENDING / IN_PROGRESS / BLOCKED / DONE / DEFERRED
 
 ## Legend приоритетов
-- P1 — критично (основная логика может давать некорректные состояния или данные трудно диагностировать)
-- P2 — важно (улучшает точность / снижает риск деградации)
+- P1 — критично (риски некорректного состояния / трудно диагностировать)
+- P2 — важно (точность / снижение риска деградации)
 - P3 — полезно (ускоряет разработку / расширяет анализ)
-- P4 — исследование / nice-to-have
+- P4 — исследование / эксперимент
 
-## Ближайший рабочий конвейер (итеративные шаги)
-1. (P1) Ввести TF-IDF fallback для novelty (без внешних тяжёлых моделей) — безопасно и быстро.
-2. (P1) Логирование novelty / sentiment / curiosity в унифицированный канал (LoggingPort или временно CSV если ещё не мигрировано) + агрегация.
-3. (P1) Добавить тесты на корректность расчёта novelty (пустая память, один элемент, несколько, обновление после добавления).
-4. (P1) Ввести флаг конфигурации ONT_MEMORY_TFIDF_EAGER_BUILD / ONT_MEMORY_TFIDF_ASYNC_REBUILD.
-5. (P1) Добавить потокобезопасный rebuild (lock) и ленивую пересборку по флагу needs_rebuild.
-6. (P1) Документировать контракт Memory.get_novelty_score (README / docstring).
-7. (P1) Рефактор обновления internal_state: отделить быстрые эвристики (sentiment) от «медленных» (mood decay) — подготовка к внедрению двух временных констант.
-8. (P2) Ввести dual decay (fast_emotion_half_life, mood_half_life) и тесты на экспоненциальное затухание.
-9. (P2) Добавить non-linear mapping internal_state → gen_params (clamp + piecewise / sigmoid) под флагом ONT_GEN_MAPPING_V2.
-10. (P2) Структурировать trust/valence обновления: накапливаем score с saturation (+/- caps), добавить частотный буфер последних N взаимодействий.
-11. (P2) Подготовить интерфейс SurpriseProvider (порт) + заглушка; логирование surprise=0 пока backend не даёт вероятности.
-12. (P2) Mock backend для массовых прогонов (детерминированный, без загрузки модели) + тесты динамики.
-13. (P2) Интегрировать sanity-check проверки конфигурации при старте (валидация диапазонов параметров, предупреждения).
-14. (P3) Расширить dynamic_test сценарии: Novelty spike, Reward withdrawal, Praise vs Threat series.
-15. (P3) Визуализации: scatter novelty vs curiosity, rolling cross-correlation (пакет скриптов в scripts/visualize_extended/).
-16. (P3) Heatmap curiosity (ось: шаг, окно времени) → PNG + сохранение в logs/plots/.
-17. (P3) Расширить analyze_dynamics: средние/медианы novelty/sentiment, топ-5 позитивных/негативных ответов.
-18. (P3) Инкапсулировать sentiment в адаптер (SentimentPort) — возможность подмены rule-based / HF pipeline.
-19. (P3) Док генерации: описание маршрута восприятие→state→gen_params→ответ.
-20. (P4) Исследовать sentence-transformers embeddings (под флагом ONT_ENABLE_SEMANTIC_EMB) + graceful degradation.
-21. (P4) Intrinsic reward каркас (curiosity как reward) — прототип отдельного модуля RLSignals.
-22. (P4) Intent classifier (rule-based → возможный модельный) для усиления разных путей обновления эмоциональных обозначений.
-23. (P4) Эксперимент: параметрический sweep dual decay & mapping V2.
+## Итеративные вехи
+Iteration A (Baseline Observability & Flags) — unify metrics, feature flags, SurprisePort, docs.
+Iteration B (State Dynamics & Buffers) — trust/valence metrics, saturation, intent formalization, parameter sweep.
+Iteration C (Analytics & Scenarios) — сценарии, расширенная визуализация, enriched analyzer.
+Iteration D (Research) — semantic flag refinement, mapping A/B, intrinsic reward expansion, ML intent prototype (deferred).
+Iteration E (Testing Excellence) — 100% green pytest across matrices, coverage & flakiness guard.
 
-## Детализированные задачи
+## Свод выполненных из прежнего списка (не повторяем):
+TF-IDF novelty fallback, потокобезопасный rebuild, фоновые rebuild & watchdog, blending novelty, config validation, dual decay (fast vs mood), базовый non-linear mapping (без флага), mock backend, intent влияние (частично), intrinsic reward skeleton, semantic embeddings базовая интеграция, skip reasons & novelty heuristics, persistent client disable flag.
 
-### P1 Стабильность / Устойчивость / Безопасность
-T-P1-001  TF-IDF novelty fallback
+## P1 Стабильность / Наблюдаемость / Контроль
+
+T-P1-010 Unified metrics row
+  Goal: единая запись/шаг: step, novelty, sentiment, curiosity, surprise, trust, valence, arousal, mood, dopamine_spike, mapping_version, gen_params (subset), prediction_error.
   Steps:
-  - Определить класс/подсистему Memory для хранения vectorizer/state.
-  - Собрать все тексты (корпус) → TfidfVectorizer (min_df=1, sublinear_tf=True ?, ngram_range=(1,2) под флагом) 
-  - Кешировать матрицу X (sparse CSR).
-  - Метод compute_novelty(text): трансформ → вектор v → косинусная близость к X → novelty = 1 - max(similarity) (если память пуста ⇒ 1.0 baseline).
-  - Добавить порог min_corpus_size_before_novelty (иначе возвращать 1.0 или 0.5 — решить и документировать).
-  - Флаги: ONT_MEMORY_TFIDF_ENABLED=1 (default), ONT_MEMORY_TFIDF_ASYNC_REBUILD=1.
-  - Ленивая пересборка: при добавлении памяти set needs_rebuild; при первом запросе после добавления — rebuild.
-  - Логи: время сборки, размер корпуса, dim.
-  - Тесты: пустая память, один элемент, повторяющаяся запись, совершенно новая запись.
+   - Добавить MetricsEmitter (порт) или расширение logging_bootstrap.
+   - Атомическая сборка state snapshot перед апдейтом и после (before/after).
+   - CSV + JSONL (schema v1) в logs/metrics_state.*
+   - Тест: парсинг файла, валидные диапазоны [0,1] для нормированных ключей.
 
-T-P1-002  Логирование novelty/sentiment/curiosity
+T-P1-011 Feature flags normalization
+  Flags: ONT_ENABLE_SEMANTIC_EMB, ONT_GEN_MAPPING_V2, ONT_SURPRISE_PORT_ENABLED, ONT_METRICS_UNIFIED_ENABLE.
+  Steps: модуль feature_flags.py + чтение env с кешем; fallback значения.
+  Tests: toggling each flag -> поведение не ломает базовые тесты (smoke set).
+
+T-P1-012 SurprisePort abstraction
+  Interface: get_last() / compute(tokens, logprobs) -> (value, source, reason).
+  Refactor: core._acquire_surprise делегирует.
+  Tests: fallback из backend.last_surprise, simulate error -> graceful 0.
+
+T-P1-013 Config validation integration
+  Ensure validate_config() вызывается в run_ontogen.py / bootstrap один раз.
+  Emit metrics.config_adjustments при изменениях.
+
+T-P1-014 Persistent client documentation
+  README section: цель, протокол ping, ENV отключения, CI usage, failure modes.
+
+T-P1-015 Novelty heuristics rationale expansion
+  Добавить раздел Overlap Heuristic & Threshold Selection.
+
+T-P1-016 Green Pytest Initiative (Baseline)
+  Goal: все существующие тесты НЕ deselected (если не slow) и зелёные.
   Steps:
-  - Добавить вызов logger.log_metric_row({'step':…, 'novelty':…, 'sentiment':…, 'curiosity':…}).
-  - Обновить analyze_dynamics для чтения этих колонок.
+   - Собрать список deselected / skipped (pytest -vv --maxfail=1 -k '')
+   - Категоризировать: missing deps (sklearn, sentence-transformers), conditional env.
+   - Добавить extras group test-deps в pyproject для полной матрицы.
+   - Ввести markers: slow, optional_semantic.
+   - Порог: 0 xfail кроме явно документированных исследовательских.
+  Deliverable: docs/diagnostic_report.md обновление секции Testing.
 
-T-P1-003  Тесты novelty
-  Steps:
-  - Фикстура MemoryMock с искусственными записями.
-  - Тест: identical text → низкая novelty (< eps).
-  - Тест: orthogonal текста (разные слова) → высокая novelty (>0.8).
-  - Property-like random shuffle слов не меняет novelty заметно.
+T-P1-017 Test flakiness guard
+  Wrapper скрипт rerun-on-fail (до 2 попыток) → отчёт flaky_tests.json (counts, seeds).
 
-T-P1-004  Конфиг флаги & валидация
-  Steps:
-  - Функция validate_config: проверяет диапазоны (0<=alpha<=1 и т.п.).
-  - Лог предупреждений вместо исключения (fail-soft философия).
+T-P1-018 State clamp invariant tests expansion
+  Добавить property-like тесты случайных апдейтов: ни один ключ не выходит за [0,1].
 
-T-P1-005  Потокобезопасная пересборка TF-IDF
-  Steps:
-  - Lock (threading.RLock) вокруг rebuild.
-  - Double-checked pattern: если другой поток уже пересобрал — пропустить.
+T-P1-019 Memory resource guard
+  Монитор: при росте TF-IDF матрицы > MEMORY_TFIDF_MAX_FEATURES*ROWS threshold -> лог event memory.tfidf.trim.suggest.
 
-T-P1-006  Документировать контракт Memory.get_novelty_score
-  Steps:
-  - Docstring с формулой.
-  - Обновить README (раздел Novelty Path).
+## P2 Динамика состояния и буферы
 
-### P2 Расширение модели внутреннего состояния
-T-P2-010  Dual decay (emotion vs mood)
-  Steps:
-  - Поля state.mood_{valence,arousal}? или отдельная структура.
-  - Параметры half_life быстрой и медленной компоненты.
-  - update(): emotion_decay(), mood_drift(emotion influence).
+T-P2-020 Trust/Valence buffer metrics
+  Rolling mean / std / saturation_ratio, event trust_valence.metrics каждые N шагов.
 
-T-P2-011  Non-linear mapping internal_state → gen_params
-  Steps:
-  - Функция map_state(state) возвращает {temperature, top_p, repetition_penalty}.
-  - Sigmoid/softplus для temperature на основании curiosity.
-  - Clamp границ (температура [0.2, 1.4]).
-  - Флаг включения.
+T-P2-021 Saturation & soft caps
+  Параметры TRUST_SAT_CAP, VALENCE_SAT_CAP, нелинейная tanh-коррекция, тест overshoot.
 
-T-P2-012  Trust/valence saturated accumulation
-  Steps:
-  - Накопительный буфер последних N взаимодействий (deque).
-  - Сумма с коэффициентами; saturating arithmetic.
+T-P2-022 IntentClassifier formalization
+  Модуль intent_classifier.py: rules + future hook model; возвращает (intent, confidence, rationale tokens).
+  Замена разбросанной логики; тесты rule coverage.
 
-T-P2-013  SurprisePort каркас
-  Steps:
-  - Интерфейс get_last_surprise() / compute(pred_logits, chosen_tokens).
-  - Внедрить заглушку в backend (возвращает None/0). Логирование.
+T-P2-023 Mapping V1 baseline + flag
+  Ввести map_state_v1 (линейный), map_state_v2 (существующий sigmoid). Флаг ONT_GEN_MAPPING_V2.
+  A/B тест: snapshot diff допустим в пределах documentированной формулы.
 
-T-P2-014  Mock backend
-  Steps:
-  - Класс с детерминированной генерацией (например, echo + шаблон). 
-  - Параметры: latency_ms, noise_level.
-  - Скрипт тестового цикла без загрузки модели.
+T-P2-024 Parameter sweep expansion
+  Включить EMOTION_DECAY_FAST, MOOD_DECAY_SLOW, SEMANTIC_NOVELTY_ALPHA, ONT_GEN_MAPPING_V2, TRUST_SAT_CAP.
 
-### P3 Наблюдаемость / Аналитика / Dev Speed
-T-P3-020  Extended dynamic scenarios
-  Steps:
-  - Папка scripts/dynamics_scenarios/ + шаблон run_scenario.py.
-  - Сценарии: novelty_spike.json, reward_withdrawal.json, praise_threat.json.
+T-P2-025 Prediction error integration refinement
+  Централизовать вычисление prediction_error и его вклад curiosity/valence; логирование metrics.prediction_error.
 
-T-P3-021  Scatter & rolling correlation viz
-  Steps:
-  - Скрипт: scripts/visualize_extended/scatter_novelty_curiosity.py.
-  - Rolling window correlation (pandas rolling) → CSV + PNG.
+T-P2-026 Intrinsic reward weight config
+  Коэффициенты: IR_WEIGHT_NOVELTY, IR_WEIGHT_SURPRISE, IR_WEIGHT_PRED_ERR; тест нормализации.
 
-T-P3-022  Heatmap curiosity
-  Steps:
-  - pivot(step vs window_index) → seaborn heatmap.
+## P3 Аналитика / Визуализации / Dev Speed
 
-T-P3-023  Analyze dynamics enrichment
-  Steps:
-  - Вычислить mean/median, top-5 pos/neg sentiment responses.
-  - Экспорт JSON summary.
+T-P3-030 Scenario harness (DONE baseline)
+  Реализовано: scripts/dynamics_scenarios/*.json + run_scenario.py (generic). Существующий scenario_runner.py остаётся для наборов. Pending: mixed_stress.json.
 
-T-P3-024  SentimentPort
-  Steps:
-  - Интерфейс + реализация RuleBasedSentimentAdapter (существующий код перенести).
-  - Позже HF adapter.
+T-P3-031 Scatter & rolling correlations (DONE)
+  Реализовано: scripts/plot_novelty_curiosity.py (scatter) + analyze_dynamics.py (rolling corr). Доп. расширение не требуется сейчас.
 
-T-P3-025  Док архитектурного пути восприятия
-  Steps:
-  - Диаграмма (mermaid) + текст.
+T-P3-032 Curiosity heatmap (DONE)
+  Реализовано: scripts/visualize/scenario_heatmap.py (heatmap + delta subplot) покрывает цель.
 
-### P4 Исследования
-T-P4-030  Sentence-transformers integration (optional)
-  Steps:
-  - Ленивая загрузка модели.
-  - Флаг ONT_ENABLE_SEMANTIC_EMB.
-  - Fallback order: semantic → TF-IDF.
+T-P3-033 Enriched dynamics analyzer (DONE)
+  Реализовано: analyze_dynamics.py генерирует logs/dyn_analysis/summary.json (stats + percentiles + top5 +/- sentiment).
 
-T-P4-031  Intrinsic reward skeleton
-  Steps:
-  - Модуль rl_signals.py с compute_intrinsic(curiosity, surprise).
-  - Логирование reward_int.
+T-P3-034 SentimentPort (DONE baseline)
+  Реализовано: src/core/sentiment_port.py (RuleBased + HF adapters). Интеграция в core при внедрении unified metrics.
 
-T-P4-032  Intent classifier prototype
-  Steps:
-  - Rule sets (praise, threat, request, personal, meta).
-  - Логирование intent.
+T-P3-035 Architecture path doc (DONE)
+  Добавлено: docs/perception_to_generation.md с mermaid диаграммой.
 
-T-P4-033  Parameter sweep dual decay / mapping
-  Steps:
-  - Расширить scripts/tuning/parameter_sweep.py новыми параметрами.
+T-P3-036 Metrics schema versioning (PENDING)
+  Следующий шаг после unified metrics emitter (см. P1) – добавить metrics_schema_version.
 
-## Риски и меры
-- TF-IDF rebuild может быть дорогим при частых вставках: смягчаем ленивой пересборкой и batch threshold.
-- Потенциальная гонка при одновременных вычислениях novelty — решаем lock + double-check.
-- Утечки памяти при хранении матрицы: периодическая чистка при >N записей (деф. порог TBD).
-- Непредсказуемое влияние новой mapping функции — за флагом + тестовые прогоны.
+T-P3-037 CLI tooling (PENDING)
+  manage_flags.py и dump_state.py ещё не созданы.
+## Дополнительно выполнено (2025-10-11 batch2)
+Scenario harness JSON (novelty_spike, reward_withdrawal, praise_threat), generic run_scenario.py, enriched dynamics summary (stats + percentiles + top5 sentiment), scatter & rolling correlation coverage (plot_novelty_curiosity + analyze_dynamics), curiosity heatmap (scenario_heatmap), SentimentPort baseline, расширенный parameter_sweep (--include-thresholds, --mapping-v2), архитектурный документ perception_to_generation.md.
 
-## Следующие шаги (исполнение)
-Iteration 1 Target Output: работающий TF-IDF novelty + логирование метрик + базовые тесты.
-Iteration 2: dual decay + mapping v2 (за флагами) + mock backend.
-Iteration 3: расширенные визуализации и сценарии.
-Iteration 4: исследовательские фичи (semantic embeddings, intrinsic reward).
+## P4 Исследования / Продвинутые функции
+
+T-P4-040 Semantic embedding flag refinement
+  Явный выключатель, fallback chain: semantic → TF-IDF → provider; тест цепочки при частичных сбоях.
+
+T-P4-041 Mapping V2 comparative evaluation
+  A/B логирование mapping_version, delta temperature/top_p, статистический отчёт.
+
+T-P4-042 Intrinsic reward expansion
+  Функция многофакторная: комбинировать нормализованные novelty, surprise, prediction_error с learnable weights (env seed). (DEFERRED обучения weight).
+
+T-P4-043 ML Intent prototype (DEFERRED)
+  Заглушка класса ModelIntentClassifier + минимальный pipeline evaluation stub.
+
+T-P4-044 Adaptive novelty thresholds
+  Динамическая адаптация MEMORY_STORE_MIN_NOVELTY по rolling average density; исследовательский флаг.
+
+## P5 Testing Excellence & Tooling
+
+T-P5-050 Full green test matrix
+  Матрицы: (semantic on/off) × (tfidf on/off) × (mapping v1/v2). Прогон в CI, отчет matrix_results.json.
+
+T-P5-051 Coverage report
+  Pytest --cov src --cov-report xml + badge (локально docs/coverage_badge.svg).
+
+T-P5-052 Flaky detector integration
+  Интеграция с T-P1-017: провалившиеся >1 раза помечаются flaky=true в отчёте.
+
+T-P5-053 Performance smoke tests
+  3 быстрых сценария (short inputs) с тайм-бюджетами; превышение -> metrics.perf_regression.
+
+## Общие риски и меры
+- Рост сложности флагов → централизованный feature_flags + тест toggling.
+- Дублирование метрик → unified emitter + schema_version.
+- Потенциальные регрессии mapping → A/B логирование + rollback флаг.
+- Рост времени CI → маркировка slow/optional, отдельная nightly матрица.
+- Семантические модели недоступны → явный флаг + fallback pipeline.
+
+## Интеграционные шаги (рекомендация порядка)
+1. Флаги + unified metrics (T-P1-010..012, 011).  
+2. Green Pytest baseline (T-P1-016) до внедрения новых фич.  
+3. Trust/Valence buffers & intent formalization (T-P2-020..022).  
+4. Mapping V1/V2 флаг + sweep (T-P2-023..024).  
+5. Аналитика и визуализации (T-P3-*).  
+6. Research расширения (P4) по мере стабилизации baseline.  
+7. Testing excellence (P5) закрепляет качество.
+
+## Метрики успеха
+- Crash-free runs > 99% за последние 100 сценариев.
+- Средняя задержка novelty вычислений < 5ms (TF-IDF) / <150ms (semantic) при включении.
+- 0 незакрытых P1 багов > 72h.
+- Coverage ≥ 80% (core, memory, dynamics).
+- Flaky rate < 2%.
 
 ---
-Автоматически сгенерировано помощником 2025-09-09. Задачи можно редактировать вручную. Не удаляйте идентификаторы.
+Автоматически сгенерировано помощником 2025-10-11. Разрешено редактировать вручную.

@@ -22,11 +22,13 @@ LOG_DIR = os.path.join(ROOT, 'logs', 'tuning')
 os.makedirs(LOG_DIR, exist_ok=True)
 
 # CLI (moved earlier so we can control stubbing)
-parser = argparse.ArgumentParser(description='Parameter sweep for Ontogen dynamics')
+parser = argparse.ArgumentParser(description='Parameter sweep for Ontogen dynamics (extended P2 T-P2-024)')
 parser.add_argument('--dense', action='store_true', help='Use denser parameter grid')
 parser.add_argument('--seed', type=int, default=0, help='Random seed (0 for deterministic default)')
 parser.add_argument('--outdir', type=str, default=LOG_DIR, help='Output directory for logs/tuning')
 parser.add_argument('--no-stub', action='store_true', help='Do not inject lightweight stubs (use real backends)')
+parser.add_argument('--include-thresholds', action='store_true', help='Include SEMANTIC_NOVELTY_ALPHA & decay params in grid')
+parser.add_argument('--mapping-v2', action='store_true', help='Force ONT_GEN_MAPPING_V2=1 for sweep runs')
 args = parser.parse_args()
 
 # Prevent heavy model initialization during import by ensuring lightweight stubs are available.
@@ -122,7 +124,18 @@ surprise_divisors, surprise_gains, novelty_gains, valence_gains = build_grids(de
 
 # record start time
 _start = time.time()
-for div, sg, ng, vg in product(surprise_divisors, surprise_gains, novelty_gains, valence_gains):
+extra_param_sets = [(None, None, None)]  # (semantic_alpha, emotion_decay_fast, mood_decay_slow)
+if args.include_thresholds:
+    extra_param_sets = [
+        (0.2, 0.05, 0.005),
+        (0.35, 0.08, 0.008),
+        (0.5, 0.1, 0.01),
+    ]
+
+if args.mapping_v2:
+    os.environ['ONT_GEN_MAPPING_V2'] = '1'
+
+for div, sg, ng, vg, (sem_alpha, emo_decay, mood_decay) in product(surprise_divisors, surprise_gains, novelty_gains, valence_gains, extra_param_sets):
     params = {
         'surprise_divisor': div,
         'surprise_arousal_gain': sg,
@@ -131,6 +144,8 @@ for div, sg, ng, vg in product(surprise_divisors, surprise_gains, novelty_gains,
         'trust_surprise_penalty': 0.03,
         'valence_negative_sent_penalty': 0.04,
     }
+    if sem_alpha is not None:
+        params['semantic_novelty_alpha'] = sem_alpha
     sys = OntogenSystem()
     # Override with dummy brain/memory to ensure lightweight behavior
     sys.brain = DummyBrain()
@@ -191,6 +206,9 @@ for div, sg, ng, vg in product(surprise_divisors, surprise_gains, novelty_gains,
         'surprise_gain': sg,
         'novelty_gain': ng,
         'valence_gain': vg,
+        'semantic_alpha': sem_alpha,
+        'emotion_decay_fast': emo_decay,
+        'mood_decay_slow': mood_decay,
         'arousal_before': before.get('arousal', ''),
         'arousal_after': after.get('arousal', ''),
         'curiosity_before': before.get('curiosity', ''),
