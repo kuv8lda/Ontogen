@@ -229,6 +229,22 @@ class OntogenSystem:
         except Exception:
             self._intrinsic = None
 
+        # SurprisePort (T-P1-012) behind feature flag
+        try:  # pragma: no cover - defensive init
+            from . import feature_flags as _ff  # type: ignore
+            if _ff.surprise_port_enabled():
+                try:
+                    from .surprise_port import SurprisePort  # type: ignore
+                    self._surprise_port = SurprisePort(struct_logger=self._struct_logger if hasattr(self, '_struct_logger') else None)
+                    if _struct_log:
+                        _struct_log.info('surprise.port.init', enabled=True, divisor=20.0)
+                except Exception:
+                    self._surprise_port = None
+            else:
+                self._surprise_port = None
+        except Exception:
+            self._surprise_port = None
+
         # Безопасный режим: при включении Онтоген получает умиротворяющие сцены
         self.safe_mode = False
         self.safe_mode_reason = ""
@@ -1242,19 +1258,21 @@ class OntogenSystem:
         # где присутствует ТОЛЬКО этот метод, без остальных сегментированных портов.
         # Поэтому используем безопасные getattr + callable для graceful degradation.
         try:  # noqa: WPS501 — локальные try для изоляции проблем
-            _acq = getattr(self, '_acquire_surprise', None)
-            if callable(_acq):
-                _acq()
-            else:  # минимальный fallback: отсутствие surprisal не критично
+            if getattr(self, '_surprise_port', None) is not None:
                 try:
-                    # фиксируем отсутствие метода один раз (лениво)
-                    if not hasattr(self, '_surprise_port_missing_logged'):
-                        _lg = getattr(self, '_struct_logger', None) or _struct_log
-                        if _lg:
-                            _lg.debug('surprise.port.missing', reason='stub_object_no_method')
-                        self._surprise_port_missing_logged = True  # type: ignore[attr-defined]
+                    sp = self._surprise_port  # type: ignore[attr-defined]
+                    # Acquire using backend fields (tokens/logprobs reserved for future)
+                    sp.acquire(getattr(self, 'brain', None))
+                    # Mirror into legacy fields for backward compatibility paths still using _last_surprise
+                    snap = sp.get_last()
+                    self._last_surprise = snap.surprise_raw
+                    self._last_surprise_source = snap.source
                 except Exception:
                     pass
+            else:
+                _acq = getattr(self, '_acquire_surprise', None)
+                if callable(_acq):
+                    _acq()
         except Exception:
             pass
         # Dynamics application (segmented)
@@ -1316,14 +1334,20 @@ class OntogenSystem:
                     novelty=getattr(self, '_last_novelty', None),
                     sentiment=getattr(self, '_last_sentiment', None),
                     curiosity=self.internal_state.get('curiosity'),
-                    surprise=getattr(self, '_last_surprise', None),
+                    surprise=(
+                        (getattr(getattr(self, '_surprise_port', None), 'get_last')().surprise_norm)
+                        if getattr(self, '_surprise_port', None) is not None else getattr(self, '_last_surprise', None)
+                    ),
                     trust=self.internal_state.get('trust'),
                     valence=self.internal_state.get('valence'),
                     arousal=self.internal_state.get('arousal'),
                     mood=self.internal_state.get('mood'),
                     dopamine_spike=self.internal_state.get('dopamine_spike'),
                     mapping_version=mapping_version,
-                    prediction_error=getattr(self, '_last_surprise', None),
+                    prediction_error=(
+                        (getattr(getattr(self, '_surprise_port', None), 'get_last')().prediction_error)
+                        if getattr(self, '_surprise_port', None) is not None else getattr(self, '_last_surprise', None)
+                    ),
                     gen_params=gen_params or None,
                     state_before=_before_snapshot,
                     state_after={
@@ -1839,8 +1863,14 @@ class OntogenSystem:
                 if self.safe_mode:
                     current_observation = "Ты в безопасном и спокойном месте. " + random.choice(self.calm_scenes)
                     full_observation = current_observation
-                    # игнорируем команды/внешние инструкции
-                    caretaker_input = ""
+                    # По умолчанию (как раньше) игнорируем вход пользователя в safe-mode,
+                    # но если выставлен ONT_SAFE_MODE_ALLOW_INPUT=1 — разрешаем его передавать.
+                    try:
+                        _allow_input = os.getenv('ONT_SAFE_MODE_ALLOW_INPUT', '0') in ('1','true','True')
+                    except Exception:
+                        _allow_input = False
+                    if not _allow_input:
+                        caretaker_input = ""
                     if DEBUG:
                         logger.debug("Safe mode active, using calm observation: %s", current_observation)
 

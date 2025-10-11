@@ -266,6 +266,24 @@ class SaigaBrain:
                 'repeat_penalty': 1.25,
             }
 
+        # Минимальный температурный порог для избежания «эхо» однообразных приветствий
+        try:
+            _min_temp_env = os.getenv('ONT_MIN_TEMPERATURE')
+            if _min_temp_env is not None:
+                try:
+                    _min_temp = float(_min_temp_env)
+                except Exception:
+                    _min_temp = 0.15
+            else:
+                _min_temp = 0.15
+        except Exception:
+            _min_temp = 0.15
+        try:
+            if base.get('temperature', 0.0) < _min_temp:
+                base['temperature'] = _min_temp
+        except Exception:
+            pass
+
         # Apply non-linear adjustments using utility helper (may be absent during early bootstrap)
         if 'adjust_generation_params' in globals() and adjust_generation_params is not None:  # type: ignore
             try:
