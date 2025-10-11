@@ -391,6 +391,8 @@ class SaigaBrain:
             'repeat_penalty': params.get('repeat_penalty', 1.1),
         }
         gen_kwargs.setdefault('max_tokens', max(64, int(params.get('max_new_tokens', 64))))
+        # Для llama_cpp по умолчанию отключаем стриминг, чтобы вернуть полный dict вместо генератора
+        gen_kwargs.setdefault('stream', False)
         out: Any = None
         out_text: str = ''
         err_text: str = ''
@@ -1252,28 +1254,78 @@ class SaigaBrain:
                         # fallback stringified
                         return str(o)
                     # iterable chunks (generator)
+                    # Explicit generator handling: consume and capture StopIteration.value if present
+                    import types as _types
+                    if isinstance(o, _types.GeneratorType):
+                        parts: list[str] = []
+                        final_obj: Any = None
+                        while True:
+                            try:
+                                chunk = next(o)
+                            except StopIteration as si:  # generator finished; maybe has value
+                                try:
+                                    final_obj = getattr(si, 'value', None)
+                                except Exception:
+                                    final_obj = None
+                                break
+                            except Exception:
+                                break
+                            # accumulate chunk
+                            if isinstance(chunk, dict):
+                                txt = chunk.get('text') or chunk.get('generated_text')
+                                if isinstance(txt, str):
+                                    parts.append(txt)
+                                else:
+                                    chs = chunk.get('choices')
+                                    if isinstance(chs, list) and chs:
+                                        c0 = chs[0]
+                                        if isinstance(c0, dict):
+                                            vt = c0.get('text') or c0.get('generated_text')
+                                            if isinstance(vt, str):
+                                                parts.append(vt)
+                            elif isinstance(chunk, str):
+                                parts.append(chunk)
+                            else:
+                                parts.append(str(chunk))
+                            if sum(len(p) for p in parts) > 8000:
+                                break
+                        # If final_obj looks like completion dict, parse it too
+                        if isinstance(final_obj, dict):
+                            tail_txt = final_obj.get('text') or final_obj.get('generated_text')
+                            if isinstance(tail_txt, str) and tail_txt.strip():
+                                parts.append(tail_txt)
+                        if isinstance(final_obj, dict):
+                            # если финальный объект есть, но текст не извлечён
+                            if not any(isinstance(final_obj.get(k), str) and final_obj.get(k) for k in ('text','generated_text')) and not parts:
+                                try:
+                                    if self._log:
+                                        self._log.warning('saiga.generate.stop_value_empty')
+                                    else:
+                                        logger.warning('saiga.generate.stop_value_empty')
+                                except Exception:
+                                    pass
+                        if not parts and isinstance(final_obj, dict):
+                            # maybe only final value has text
+                            for k in ('text','generated_text'):
+                                v = final_obj.get(k) if isinstance(final_obj, dict) else None
+                                if isinstance(v, str):
+                                    parts.append(v); break
+                        if not parts and final_obj is not None:
+                            parts.append(str(final_obj))
+                        if parts:
+                            return ''.join(parts)
+                        return ''
                     if hasattr(o, '__iter__') and not isinstance(o, (bytes, bytearray)):
                         try:
                             parts = []
                             for i, chunk in enumerate(o):
-                                # chunk may be dict with 'choices' or 'text'
-                                if isinstance(chunk, dict):
+                                if isinstance(chunk, str):
+                                    parts.append(chunk)
+                                elif isinstance(chunk, dict):
                                     txt = chunk.get('text') or chunk.get('generated_text')
                                     if isinstance(txt, str):
                                         parts.append(txt)
-                                    else:
-                                        # try nested choices
-                                        chs = chunk.get('choices')
-                                        if isinstance(chs, list) and chs:
-                                            c0 = chs[0]
-                                            if isinstance(c0, dict):
-                                                vt = c0.get('text') or c0.get('generated_text')
-                                                if isinstance(vt, str):
-                                                    parts.append(vt)
-                                elif isinstance(chunk, str):
-                                    parts.append(chunk)
                                 else:
-                                    # generic fallback
                                     parts.append(str(chunk))
                                 if sum(len(p) for p in parts) > 8000:
                                     break
