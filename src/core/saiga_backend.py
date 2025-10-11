@@ -93,16 +93,16 @@ def _safe_generate(model: Any, prompt: str, kwargs: dict) -> Any:
     try:
         if callable(getattr(model, '__call__', None)):
             return model(prompt, **kwargs)  # type: ignore[misc]
-    except TypeError:
-        pass
-    except Exception:
-        # Fall through to .generate path
-        pass
+    except TypeError as e:
+        logging.getLogger('ontogen.saiga').debug('safe_generate.call.type_error %s', e)
+    except Exception as e:
+        logging.getLogger('ontogen.saiga').debug('safe_generate.call.error %s', e)
 
     # 2. generate() path with signature filtering
     try:
         return model.generate(prompt, **kwargs)
-    except TypeError:
+    except TypeError as e:
+        logging.getLogger('ontogen.saiga').debug('safe_generate.generate.type_error %s', e)
         try:
             import inspect as _inspect
             sig = _inspect.signature(model.generate)
@@ -110,14 +110,14 @@ def _safe_generate(model: Any, prompt: str, kwargs: dict) -> Any:
             allowed.discard('self')
             filtered = {k: v for k, v in kwargs.items() if k in allowed}
             return model.generate(prompt, **filtered)
-        except Exception:
+        except Exception as e2:
+            logging.getLogger('ontogen.saiga').debug('safe_generate.generate.filter_fail %s', e2)
             try:
                 return model.generate(prompt)
-            except Exception:
-                pass
-    except Exception:
-        # continue to create_completion
-        pass
+            except Exception as e3:
+                logging.getLogger('ontogen.saiga').debug('safe_generate.generate.noarg_fail %s', e3)
+    except Exception as e:
+        logging.getLogger('ontogen.saiga').debug('safe_generate.generate.error %s', e)
 
     # 3. create_completion style (legacy)
     try:
@@ -1338,6 +1338,59 @@ class SaigaBrain:
                     return ''
 
             text = _coerce_out(out)
+            # Fallback strategy: if text still empty, attempt a minimal retry with simplified kwargs
+            if not text:
+                try:
+                    if self._log:
+                        self._log.warning('saiga.generate.retry', reason='empty_text_initial')
+                    else:
+                        logger.warning('saiga.generate.retry empty_text_initial')
+                except Exception:
+                    pass
+                try:
+                    retry_kwargs = {
+                        'max_tokens': gen_kwargs.get('max_tokens', 64),
+                        'temperature': max(0.2, float(gen_kwargs.get('temperature', 0.3))),
+                        'top_p': gen_kwargs.get('top_p', 0.95),
+                        'top_k': gen_kwargs.get('top_k', 40),
+                        'repeat_penalty': gen_kwargs.get('repeat_penalty', 1.1),
+                        'stream': False,
+                    }
+                    # Убираем потенциально несовместимые ключи
+                    out_retry = None
+                    try:
+                        if callable(getattr(self.model, '__call__', None)):
+                            out_retry = self.model(prompt_with_system, **retry_kwargs)  # type: ignore[misc]
+                        elif hasattr(self.model, 'generate'):
+                            out_retry = self.model.generate(prompt_with_system, **retry_kwargs)
+                    except Exception as e:
+                        try:
+                            if self._log:
+                                self._log.warning('saiga.generate.retry_failed', error=str(e))
+                            else:
+                                logger.warning('saiga.generate.retry_failed %s', e)
+                        except Exception:
+                            pass
+                    if out_retry is not None:
+                        text = _coerce_out(out_retry)
+                except Exception:
+                    pass
+            if not text:
+                # one more ultra-minimal attempt (no sampling params)
+                try:
+                    ultra_kwargs = {'max_tokens': 32, 'stream': False}
+                    out_ultra = None
+                    try:
+                        if callable(getattr(self.model, '__call__', None)):
+                            out_ultra = self.model(prompt_with_system, **ultra_kwargs)  # type: ignore[misc]
+                        elif hasattr(self.model, 'generate'):
+                            out_ultra = self.model.generate(prompt_with_system, **ultra_kwargs)
+                    except Exception:
+                        out_ultra = None
+                    if out_ultra is not None:
+                        text = _coerce_out(out_ultra)
+                except Exception:
+                    pass
             if not text and out is not None and repr(out).startswith('<generator'):
                 # Explicit warning for empty generator consumed
                 try:
