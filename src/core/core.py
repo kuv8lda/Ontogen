@@ -15,6 +15,7 @@ except Exception:  # pragma: no cover
     HashEmbeddingProvider = None  # type: ignore
 from config import DEBUG
 from config import FORCE_SAIGA, SAIGA_MODEL_PATH, LOG_BEHAVIOR_CHANGES
+from config import METRICS_UNIFIED_ENABLE, METRICS_UNIFIED_CSV_ENABLE
 from config import SEMANTIC_MIN_NOVELTY
 from .behavior import BehaviorManager
 import logging
@@ -183,6 +184,22 @@ class OntogenSystem:
             "mood": 0.5,  # долгосрочная база настроения
         }
         self.internal_state.update({k: v for k, v in base_state_defaults.items() if k not in self.internal_state})
+        # Unified Metrics Emitter (T-P1-010)
+        try:
+            if METRICS_UNIFIED_ENABLE:
+                try:
+                    from .metrics_emitter import MetricsEmitter  # type: ignore
+                    self._metrics_emitter = MetricsEmitter(
+                        enabled=True,
+                        csv_enabled=METRICS_UNIFIED_CSV_ENABLE,
+                        struct_logger=self._struct_logger if hasattr(self, '_struct_logger') else None
+                    )
+                except Exception:
+                    self._metrics_emitter = None
+            else:
+                self._metrics_emitter = None
+        except Exception:
+            self._metrics_emitter = None
 
         # Dynamics tunables: a dict of numeric multipliers and divisors used by the dynamics coupling block.
         # Can be overridden in tests or by external scripts to run parameter sweeps.
@@ -901,6 +918,18 @@ class OntogenSystem:
         
     def _update_internal_state(self, observation, response, result):
         """Очень простой метод обновления внутреннего состояния."""
+        _em = getattr(self, '_metrics_emitter', None)
+        _before_snapshot = None
+        if _em is not None:
+            try:
+                _before_snapshot = {
+                    'trust': float(self.internal_state.get('trust', 0.5)),
+                    'valence': float(self.internal_state.get('valence', 0.5)),
+                    'curiosity': float(self.internal_state.get('curiosity', 0.5)),
+                    'mood': float(self.internal_state.get('mood', 0.5)),
+                }
+            except Exception:
+                _before_snapshot = None
         # NOTE: Этот метод со временем будет декомпозирован на отдельные порты.
         # В рамках задачи по тестируемости клампов мы добавляем маленький helper
         # _clamp_internal_state (см. ниже) и вызываем его один раз в конце.
@@ -1263,6 +1292,43 @@ class OntogenSystem:
                     _struct_log.debug('state.delta', sentiment=sentiment, novelty=novelty_score, delta=delta)
                 else:
                     logger.debug('state.delta sentiment=%s novelty=%.4f delta=%s', sentiment, novelty_score, delta)
+            except Exception:
+                pass
+        # Unified metrics emission (after clamp & dynamics logging)
+        if _em is not None:
+            try:
+                gen_params = {}
+                try:
+                    b = getattr(self, 'brain', None)
+                    if b is not None:
+                        for k in ('temperature','top_p','top_k','presence_penalty','frequency_penalty'):
+                            if hasattr(b, k):
+                                gen_params[k] = getattr(b, k)
+                except Exception:
+                    gen_params = {}
+                mapping_version = 'v2' if os.getenv('ONT_GEN_MAPPING_V2','0') in ('1','true','True') else 'v1'
+                _em.emit(
+                    step=getattr(self, 'learning_cycles', None),
+                    novelty=getattr(self, '_last_novelty', None),
+                    sentiment=getattr(self, '_last_sentiment', None),
+                    curiosity=self.internal_state.get('curiosity'),
+                    surprise=getattr(self, '_last_surprise', None),
+                    trust=self.internal_state.get('trust'),
+                    valence=self.internal_state.get('valence'),
+                    arousal=self.internal_state.get('arousal'),
+                    mood=self.internal_state.get('mood'),
+                    dopamine_spike=self.internal_state.get('dopamine_spike'),
+                    mapping_version=mapping_version,
+                    prediction_error=getattr(self, '_last_surprise', None),
+                    gen_params=gen_params or None,
+                    state_before=_before_snapshot,
+                    state_after={
+                        'trust': self.internal_state.get('trust'),
+                        'valence': self.internal_state.get('valence'),
+                        'curiosity': self.internal_state.get('curiosity'),
+                        'mood': self.internal_state.get('mood'),
+                    }
+                )
             except Exception:
                 pass
 

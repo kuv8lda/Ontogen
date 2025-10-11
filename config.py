@@ -185,6 +185,10 @@ DISABLE_LEGACY_CSV_METRICS = (
 	os.getenv('ONT_DISABLE_METRICS_CSV', '1') in ('1','true','True')
 )
 
+# Unified Metrics master enable (JSONL emission). CSV optional sub-flag.
+METRICS_UNIFIED_ENABLE = os.getenv('ONT_METRICS_UNIFIED_ENABLE', '0') in ('1','true','True')
+METRICS_UNIFIED_CSV_ENABLE = os.getenv('ONT_METRICS_UNIFIED_CSV', '0') in ('1','true','True')
+
 # Период агрегирования метрик (mean/median/std) перед логированием metrics.aggregate.
 # 0 = отключено. Используется в OntogenSystem._update_internal_state.
 AGGREGATE_METRICS_EVERY = int(os.getenv('ONT_AGGREGATE_METRICS_EVERY', '0'))
