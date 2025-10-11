@@ -77,17 +77,34 @@ except Exception:  # pragma: no cover
 
 
 def _safe_generate(model: Any, prompt: str, kwargs: dict) -> Any:
-    """Call model.generate with a best-effort signature filter.
+    """Robust generation call that adapts to llama_cpp variants.
 
-    Keep same behaviour as the child runner helper: attempt to call with
-    provided kwargs, fall back to filtered kwargs or positional-only call.
+    Modern llama_cpp exposes either:
+      * model(prompt, **gen_kwargs) returning full text
+      * model.generate(prompt, **gen_kwargs) returning text or a generator/iterator of chunks
+      * model.create_completion({...}) style API (legacy)
+
+    This helper normalизует результат в один из форматов:
+      - str (полный текст)
+      - dict с ключом 'text'
+      - объект/генератор (будет разобран позднее в think())
     """
+    # 1. Prefer direct callable (many bindings implement __call__ returning str)
+    try:
+        if callable(getattr(model, '__call__', None)):
+            return model(prompt, **kwargs)  # type: ignore[misc]
+    except TypeError:
+        pass
+    except Exception:
+        # Fall through to .generate path
+        pass
+
+    # 2. generate() path with signature filtering
     try:
         return model.generate(prompt, **kwargs)
     except TypeError:
         try:
             import inspect as _inspect
-
             sig = _inspect.signature(model.generate)
             allowed = set(sig.parameters.keys())
             allowed.discard('self')
@@ -97,7 +114,20 @@ def _safe_generate(model: Any, prompt: str, kwargs: dict) -> Any:
             try:
                 return model.generate(prompt)
             except Exception:
-                raise
+                pass
+    except Exception:
+        # continue to create_completion
+        pass
+
+    # 3. create_completion style (legacy)
+    try:
+        create_completion = getattr(model, 'create_completion', None)
+        if callable(create_completion):
+            return create_completion(prompt=prompt, **kwargs)
+    except Exception:
+        pass
+
+    raise RuntimeError('All Saiga/llama generation attempts failed')
 
 # role tokens copied from the provided interact example
 SYSTEM_PROMPT = "Ты — Сайга, русскоязычный автоматический ассистент. Ты разговариваешь с людьми и помогаешь им."
@@ -437,6 +467,10 @@ class SaigaBrain:
             sys_prefix = f"[id:{step_id}] {sys_prefix}"
         prompt_with_system = sys_prefix + "\n\n" + prompt
 
+        # Windows WinError 6 (invalid handle) appears when duplicating std fds under some terminals.
+        # Allow opt-out of fd capture via env var ONT_SAIGA_DISABLE_FD_CAPTURE=1.
+        disable_fd_capture = (os.getenv('ONT_SAIGA_DISABLE_FD_CAPTURE', '0').lower() in ('1','true','yes'))
+
         if c_redirected:
             try:
                 gen_kwargs_try = dict(gen_kwargs)
@@ -466,12 +500,24 @@ class SaigaBrain:
                     pass
         else:
             # Python-level dup2 capture (best-effort). Works for many bindings and is portable.
-            saved_stdout = os.dup(1)
-            saved_stderr = os.dup(2)
-            out_fd = os.open(tmp_out_name, os.O_RDWR)
-            err_fd = os.open(tmp_err_name, os.O_RDWR)
-            os.dup2(out_fd, 1)
-            os.dup2(err_fd, 2)
+            saved_stdout = saved_stderr = out_fd = err_fd = None
+            capture_started = False
+            if not disable_fd_capture:
+                try:
+                    saved_stdout = os.dup(1)
+                    saved_stderr = os.dup(2)
+                    out_fd = os.open(tmp_out_name, os.O_RDWR)
+                    err_fd = os.open(tmp_err_name, os.O_RDWR)
+                    os.dup2(out_fd, 1)
+                    os.dup2(err_fd, 2)
+                    capture_started = True
+                except OSError as e:
+                    # WinError 6 -> disable further attempts
+                    if getattr(e, 'winerror', None) == 6:
+                        disable_fd_capture = True
+                    capture_started = False
+                except Exception:
+                    capture_started = False
             try:
                 gen_kwargs_try = dict(gen_kwargs)
                 gen_kwargs_try.setdefault('output_scores', True)
@@ -495,28 +541,21 @@ class SaigaBrain:
                 except Exception:
                     pass
             finally:
-                # restore fds
-                try:
-                    os.dup2(saved_stdout, 1)
-                    os.dup2(saved_stderr, 2)
-                except Exception:
-                    pass
-                try:
-                    os.close(saved_stdout)
-                except Exception:
-                    pass
-                try:
-                    os.close(saved_stderr)
-                except Exception:
-                    pass
-                try:
-                    os.close(out_fd)
-                except Exception:
-                    pass
-                try:
-                    os.close(err_fd)
-                except Exception:
-                    pass
+                # restore fds only if capture started
+                if capture_started:
+                    try:
+                        if saved_stdout is not None:
+                            os.dup2(saved_stdout, 1)
+                        if saved_stderr is not None:
+                            os.dup2(saved_stderr, 2)
+                    except Exception:
+                        pass
+                    for h in (saved_stdout, saved_stderr, out_fd, err_fd):
+                        try:
+                            if h is not None:
+                                os.close(h)
+                        except Exception:
+                            pass
 
                 out_bytes: bytes = b''
                 err_bytes: bytes = b''
@@ -1187,27 +1226,83 @@ class SaigaBrain:
                     out = None
 
             # extract text (ensure a str even if the model returned a list-like structure)
-            text: str = ''
-            try:
-                if isinstance(out, dict):
-                    if 'choices' in out and len(out['choices']) > 0:
-                        val = out['choices'][0].get('text', '')
-                        if isinstance(val, list):
-                            text = '\n'.join(str(x) for x in val)
-                        else:
-                            text = str(val or '')
+            # --- Normalize output to text ---
+            def _coerce_out(o: Any) -> str:
+                # Generator / iterator: concatenate yielded chunks
+                try:
+                    if o is None:
+                        return ''
+                    if isinstance(o, str):
+                        return o
+                    # llama_cpp may return list[dict] or dict
+                    if isinstance(o, dict):
+                        # common key patterns
+                        for k in ('text', 'generated_text'):
+                            v = o.get(k)
+                            if isinstance(v, str):
+                                return v
+                            if isinstance(v, list):
+                                return '\n'.join(str(x) for x in v)
+                        if 'choices' in o and isinstance(o['choices'], list) and o['choices']:
+                            ch0 = o['choices'][0]
+                            if isinstance(ch0, dict):
+                                v = ch0.get('text') or ch0.get('generated_text')
+                                if isinstance(v, str):
+                                    return v
+                        # fallback stringified
+                        return str(o)
+                    # iterable chunks (generator)
+                    if hasattr(o, '__iter__') and not isinstance(o, (bytes, bytearray)):
+                        try:
+                            parts = []
+                            for i, chunk in enumerate(o):
+                                # chunk may be dict with 'choices' or 'text'
+                                if isinstance(chunk, dict):
+                                    txt = chunk.get('text') or chunk.get('generated_text')
+                                    if isinstance(txt, str):
+                                        parts.append(txt)
+                                    else:
+                                        # try nested choices
+                                        chs = chunk.get('choices')
+                                        if isinstance(chs, list) and chs:
+                                            c0 = chs[0]
+                                            if isinstance(c0, dict):
+                                                vt = c0.get('text') or c0.get('generated_text')
+                                                if isinstance(vt, str):
+                                                    parts.append(vt)
+                                elif isinstance(chunk, str):
+                                    parts.append(chunk)
+                                else:
+                                    # generic fallback
+                                    parts.append(str(chunk))
+                                if sum(len(p) for p in parts) > 8000:
+                                    break
+                            if parts:
+                                return ''.join(parts)
+                        except Exception:
+                            pass
+                    return str(o)
+                except Exception:
+                    return ''
+
+            text = _coerce_out(out)
+            if not text and out is not None and repr(out).startswith('<generator'):
+                # Explicit warning for empty generator consumed
+                try:
+                    if self._log:
+                        self._log.warning('saiga.generate.empty_generator')
                     else:
-                        val = out.get('text', '') or out.get('generated_text', '')
-                        if isinstance(val, list):
-                            text = '\n'.join(str(x) for x in val)
-                        else:
-                            text = str(val or '')
-                elif isinstance(out, str):
-                    text = out
-                else:
-                    text = str(out)
-            except Exception:
-                text = str(out) if out is not None else ''
+                        logger.warning('saiga.generate.empty_generator')
+                except Exception:
+                    pass
+            if not text:
+                try:
+                    if self._log:
+                        self._log.warning('saiga.generate.empty_text')
+                    else:
+                        logger.warning('saiga.generate.empty_text')
+                except Exception:
+                    pass
 
             token_logprobs: list[float] | None = None
             heuristic_parsed = False
