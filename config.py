@@ -3,10 +3,32 @@ import os
 # Путь к каталогу базы памяти. По умолчанию храним в data/memory_db
 # Можно переопределить переменной окружения ONT_MEMORY_DB
 MEMORY_DB_PATH = os.getenv('ONT_MEMORY_DB', os.path.join(os.path.dirname(__file__), 'data', 'memory_db'))
+
 # Флаг отладки: установите ONT_DEBUG=1 в окружении для включения подробного логирования
 DEBUG = os.getenv('ONT_DEBUG', '0') in ('1', 'true', 'True')
+
 # По умолчанию запускать Онтогена в безопасном режиме (ожидает подтверждение воспитателя)
 START_IN_SAFE = os.getenv('ONT_START_IN_SAFE', '1') in ('1', 'true', 'True')
+
+# === НОВЫЕ НАСТРОЙКИ ДЛЯ ЕСТЕСТВЕННОСТИ ОНТОГЕНА ===
+
+# Базовая температура для генерации (вместо жестко заданной)
+# Повышенная для более естественных ответов
+NATURAL_BASE_TEMPERATURE = float(os.getenv('ONT_NATURAL_BASE_TEMPERATURE', '0.7'))
+
+# Включить естественную динамику параметров генерации на основе эмоционального состояния
+ENABLE_NATURAL_GENERATION = os.getenv('ONT_ENABLE_NATURAL_GENERATION', '1') in ('1', 'true', 'True')
+
+# Сохранять важные эмоциональные повторы в памяти (даже при дубликате хэша)
+PRESERVE_EMOTIONAL_MEMORY = os.getenv('ONT_PRESERVE_EMOTIONAL_MEMORY', '1') in ('1', 'true', 'True')
+
+# Улучшенная фильтрация ответов (сохраняет эмоциональность)
+USE_IMPROVED_RESPONSE_FILTER = os.getenv('ONT_USE_IMPROVED_RESPONSE_FILTER', '1') in ('1', 'true', 'True')
+
+# Максимальная длина естественного ответа (0 = без ограничений)
+NATURAL_MAX_RESPONSE_LENGTH = int(os.getenv('ONT_NATURAL_MAX_RESPONSE_LENGTH', '400'))
+
+# === КОНЕЦ НОВЫХ НАСТРОЕК ===
 
 # Настройки выбора бэкенда/модели
 # Принудительно попытаться использовать Saiga (llama_cpp). Установите ONT_FORCE_SAIGA=1
@@ -305,4 +327,8 @@ MEMORY_TFIDF_WATCHDOG = os.getenv('ONT_MEMORY_TFIDF_WATCHDOG', '1') in ('1','tru
 MEMORY_TFIDF_WATCHDOG_HANG_SEC = float(os.getenv('ONT_MEMORY_TFIDF_WATCHDOG_HANG_SEC', '15.0'))
 # Интервал опроса состояния (сек) внутри watchdog цикла. Не ставить слишком маленьким в продакшн.
 MEMORY_TFIDF_WATCHDOG_POLL_SEC = float(os.getenv('ONT_MEMORY_TFIDF_WATCHDOG_POLL_SEC', '3.0'))
+
+# --- Memory Resource Guard (T-P1-019) ---
+# Порог product(docs × features) для TF-IDF матрицы, при превышении логируется рекомендация trim.
+MEMORY_TFIDF_TRIM_THRESHOLD = int(os.getenv('ONT_MEMORY_TFIDF_TRIM_THRESHOLD', '1000000'))
 

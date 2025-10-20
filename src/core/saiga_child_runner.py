@@ -11,7 +11,30 @@ import sys
 import json
 import traceback
 from typing import Any
-from .logging_bootstrap import get_logger
+try:
+    try:
+    from .logging_bootstrap import get_logger
+except ImportError:
+    import sys
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        from core.logging_bootstrap import get_logger
+    except ImportError:
+        import logging
+        def get_logger():
+            return logging.getLogger('saiga_child_runner')
+except ImportError:
+    # Fallback for direct execution
+    import sys
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        from core.logging_bootstrap import get_logger
+    except ImportError:
+        import logging
+        def get_logger():
+            return logging.getLogger('saiga_child_runner')
 
 _log = None
 try:

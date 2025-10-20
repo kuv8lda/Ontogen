@@ -1,0 +1,10 @@
+{
+  "flags": {
+    "metrics_unified_enable": false,
+    "metrics_unified_csv": false,
+    "gen_mapping_v2": false,
+    "surprise_port_enabled": false,
+    "enable_semantic_emb": true
+  },
+  "timestamp": "2025-10-19T20:54:39.178953"
+}

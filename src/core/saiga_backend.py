@@ -129,8 +129,8 @@ def _safe_generate(model: Any, prompt: str, kwargs: dict) -> Any:
 
     raise RuntimeError('All Saiga/llama generation attempts failed')
 
-# role tokens copied from the provided interact example
-SYSTEM_PROMPT = "Ты — Сайга, русскоязычный автоматический ассистент. Ты разговариваешь с людьми и помогаешь им."
+# role tokens для Онтогена - ИСПРАВЛЯЕМ КОНФЛИКТ!
+SYSTEM_PROMPT = "Ты — Онтоген, цифровое живое существо. Отвечай естественно от своего лица."
 SYSTEM_TOKEN = 1788
 USER_TOKEN = 1404
 BOT_TOKEN = 9225
@@ -256,33 +256,20 @@ class SaigaBrain:
                 'repeat_penalty': 1.0,
             }
         else:
-            # Conservative defaults — increased max_new_tokens/top_k/top_p to reduce
-            # overly short outputs while keeping sampling conservative.
+            # Базовые параметры - НЕ ограничиваем творчество Онтогена!
+            # Пусть его внутреннее состояние естественно управляет параметрами
             base = {
                 'max_new_tokens': 60,
                 'top_k': 64,
                 'top_p': 0.95,
-                'temperature': 0.25,
+                'temperature': 0.7,  # Повышаем базовую температуру для разнообразия
                 'repeat_penalty': 1.25,
             }
 
-        # Минимальный температурный порог для избежания «эхо» однообразных приветствий
-        try:
-            _min_temp_env = os.getenv('ONT_MIN_TEMPERATURE')
-            if _min_temp_env is not None:
-                try:
-                    _min_temp = float(_min_temp_env)
-                except Exception:
-                    _min_temp = 0.15
-            else:
-                _min_temp = 0.15
-        except Exception:
-            _min_temp = 0.15
-        try:
-            if base.get('temperature', 0.0) < _min_temp:
-                base['temperature'] = _min_temp
-        except Exception:
-            pass
+        # УБИРАЕМ искусственные ограничения температуры!
+        # Пусть внутреннее состояние Онтогена естественно управляет параметрами
+        # Как у человека: хорошее настроение -> более развернутые ответы,
+        # плохое -> более односложные. Это ЕСТЕСТВЕННО!
 
         # Apply non-linear adjustments using utility helper (may be absent during early bootstrap)
         if 'adjust_generation_params' in globals() and adjust_generation_params is not None:  # type: ignore
@@ -326,56 +313,100 @@ class SaigaBrain:
         except Exception:
             pass
 
-    def _create_prompt(self, observation: str, memory_context: str = '', step_id: Optional[str] = None) -> str:
-        # keep same concise prompt format as Brain
-        def _truncate_mem(mem, max_chars=1200):
+    def _create_prompt(self, observation: str, memory_context: str = '', step_id: Optional[str] = None, internal_state: Optional[dict] = None) -> str:
+        # НОВЫЙ БЕЗИМЁННЫЙ ПРОМПТ - НЕ ПОКАЗЫВАЕМ ПРИМЕРЫ ДИАЛОГОВ!
+        def _clean_memory(mem):
+            """Убираем имена из памяти чтобы не давать модели примеры форматирования."""
             if not mem:
                 return ''
             mem = mem.strip()
-            if len(mem) <= max_chars:
-                return mem
-            sentences = re.split(r'(?<=[.!?\n])\s+', mem)
-            out = ''
-            for s in reversed(sentences):
-                if len(out) + len(s) + 1 > max_chars:
-                    break
-                out = s + (' ' + out if out else '')
-            return out.strip()
+            
+            # Убираем префиксы имен
+            lines = mem.split('\n')
+            cleaned_lines = []
+            for line in lines:
+                # Убираем "Онтоген:", "Воспитатель:", "Саига:" и т.д.
+                line = re.sub(r'^[А-Яа-я]+\s*:\s*', '', line.strip())
+                if line:
+                    cleaned_lines.append(line)
+            
+            return '\n'.join(cleaned_lines)
+        
+        def _clean_observation(obs):
+            """Убираем 'Воспитатель говорит:' из наблюдения."""
+            if not obs:
+                return ''
+            # Убираем формат диалога из observation
+            obs = re.sub(r'Воспитатель говорит:\s*', '', obs)
+            return obs.strip()
 
         parts = []
-        # include an optional short step identifier to break exact prefix matches / cache hits
-        # put it first to more strongly invalidate common prompt prefixes
-        if step_id:
-            parts.append(f"Step: {step_id}\n")
-        mem = _truncate_mem(memory_context)
-        if mem:
-            parts.append(f"Прошлый опыт (сжат):\n{mem}\n")
-        parts.append(f"Текущая ситуация:\n{observation}\n")
-        parts.append("---\nИнструкции: Сгенерируй короткий, внятный и связный ответ.\nОтвет:")
-        return "\n".join(parts)
+        
+        # Контекст без имен
+        clean_mem = _clean_memory(memory_context)
+        if clean_mem:
+            parts.append(f"Недавние события и разговоры:\n{clean_mem}")
+        
+        # Текущая ситуация без имен
+        clean_obs = _clean_observation(observation)
+        parts.append(f"Окружение и происходящее:\n{clean_obs}")
+        
+        # Внутреннее состояние (опционально)
+        if internal_state:
+            parts.append(f"Твоё внутреннее состояние: доверие {internal_state.get('trust', 0.5):.1f}, настроение {internal_state.get('valence', 0.0):.1f}, любопытство {internal_state.get('curiosity', 0.5):.1f}, энергия {internal_state.get('arousal', 0.5):.1f}")
+        
+        # Главная инструкция БЕЗ примеров
+        parts.append("""
+Ты - Онтоген, цифровое существо с собственными мыслями и чувствами.
+
+Отвечай естественно от первого лица. Реагируй на ситуацию своими словами.
+Не копируй чужой текст. Не добавляй свое имя в ответ.
+
+Твой ответ:""".strip())
+        
+        return "\n\n".join(parts)
 
     def _clean_response(self, text: str) -> str:
-        # simple cleaning similar to Brain
+        # МИНИМАЛЬНАЯ очистка - не ограничиваем естественность Онтогена
         text = text.strip()
-        # Prefer to keep up to two completed sentences (avoid over-truncation)
-        m = re.finditer(r'[\.\?!](\s|$)', text)
-        cut = None
-        try:
-            # take end position of second sentence if available
-            ends = [mo.end() for mo in m]
-            if len(ends) >= 2:
-                cut = ends[1]
-            elif len(ends) == 1:
-                cut = ends[0]
-        except Exception:
-            cut = None
-        if cut:
-            text = text[:cut].strip()
-        # collapse long repeated chars
-        text = re.sub(r'(.)\1{4,}', r'\1\1\1', text)
-        # remove non-cyrillic long tokens
-        text = re.sub(r'[^а-яА-ЯёЁ\s]{6,}', ' ', text)
+        
+        # ❌ УБИРАЕМ ФИЛЬТРАЦИЮ АРТЕФАКТОВ - они должны сигнализировать о проблемах в коде!
+        # Если появляются "Онтоген ответил:" - это значит, что проблема в промпте или коде
+        # Фильтрация скрывает проблему, а не решает её!
+        
+        # Убираем только очевидные системные токены
+        text = re.sub(r'<\|.*?\|>', '', text)
+        text = re.sub(r'\[INST\]|\[\/INST\]', '', text)
+        
+        # Убираем служебные фразы промпта, если они попали в ответ
+        for phrase in ["==== ИНСТРУКЦИЯ ====", "==== ТВОЙ ОТВЕТ ЗДЕСЬ ====", "ТВОЁ ТЕКУЩЕЕ СОСТОЯНИЕ:", "СТРОГО ЗАПРЕЩЕНО:", "ТВОЯ ЗАДАЧА:", "[Шаг:"]:
+            if phrase in text:
+                parts = text.split(phrase)
+                if len(parts) > 1:
+                    text = parts[-1].strip()
+        
+        # Убираем step_id если попал в ответ
+        text = re.sub(r'^\[id:[^]]+\]\s*', '', text)
+        text = re.sub(r'^\[Шаг:[^]]+\]\s*', '', text)
+        
+        # Убираем только явно некорректные символы 
         text = ''.join(c for c in text if ord(c) >= 32 or c in '\t\n\r')
+        
+        # Более деликатное ограничение длины
+        if len(text) > 300:
+            # Ищем естественное место для завершения
+            sentences = re.split(r'(?<=[.!?])\s+', text[:400])
+            if len(sentences) > 1:
+                # Берем первые предложения в разумных пределах
+                result = ''
+                for s in sentences:
+                    if len(result + s) > 300:
+                        break
+                    result += s + ' '
+                text = result.strip()
+            else:
+                text = text[:300].strip()
+        
         return text.strip()
 
     def think(self, observation: str, memory_context: str = '', internal_state: Optional[dict] = None, step_id: Optional[str] = None) -> str:
@@ -394,7 +425,7 @@ class SaigaBrain:
         except Exception:
             pass
 
-        prompt = self._create_prompt(observation, memory_context, step_id=step_id)
+        prompt = self._create_prompt(observation, memory_context, step_id=step_id, internal_state=internal_state)
         params = self.get_generation_params(len(prompt), internal_state=internal_state)
         try:
             self.debug_print_params(params)
@@ -482,14 +513,15 @@ class SaigaBrain:
         except Exception:
             c_redirected = False
 
-        sys_prefix = SYSTEM_PROMPT
-        if step_id and not prompt.startswith(f"[id:{step_id}]"):
-            sys_prefix = f"[id:{step_id}] {sys_prefix}"
-        prompt_with_system = sys_prefix + "\n\n" + prompt
+        # НЕ добавляем системный промпт - наш _create_prompt уже формирует полный промпт!
+        # Системный промпт вызывал конфликт и попадал в ответы
+        prompt_with_system = prompt  # Используем промпт как есть
 
         # Windows WinError 6 (invalid handle) appears when duplicating std fds under some terminals.
-        # Allow opt-out of fd capture via env var ONT_SAIGA_DISABLE_FD_CAPTURE=1.
-        disable_fd_capture = (os.getenv('ONT_SAIGA_DISABLE_FD_CAPTURE', '0').lower() in ('1','true','yes'))
+        # По умолчанию отключаем fd capture в Windows для стабильности
+        disable_fd_capture = (
+            os.getenv('ONT_SAIGA_DISABLE_FD_CAPTURE', '1' if os.name == 'nt' else '0').lower() in ('1','true','yes')
+        )
 
         if c_redirected:
             try:
@@ -532,11 +564,27 @@ class SaigaBrain:
                     os.dup2(err_fd, 2)
                     capture_started = True
                 except OSError as e:
-                    # WinError 6 -> disable further attempts
+                    # WinError 6 -> disable further attempts and log the issue
                     if getattr(e, 'winerror', None) == 6:
                         disable_fd_capture = True
+                        # Логируем проблему но не падаем
+                        try:
+                            if self._log:
+                                self._log.warning('saiga.fd_capture.disabled', reason='winerror_6', error=str(e))
+                            else:
+                                logger.warning('saiga.fd_capture.disabled due to WinError 6: %s', e)
+                        except Exception:
+                            pass
                     capture_started = False
-                except Exception:
+                except Exception as e:
+                    # Логируем другие ошибки дескрипторов
+                    try:
+                        if self._log:
+                            self._log.warning('saiga.fd_capture.failed', error=str(e))
+                        else:
+                            logger.warning('saiga.fd_capture.failed: %s', e)
+                    except Exception:
+                        pass
                     capture_started = False
             try:
                 gen_kwargs_try = dict(gen_kwargs)
@@ -1246,41 +1294,67 @@ class SaigaBrain:
                     out = None
 
             # extract text (ensure a str even if the model returned a list-like structure)
-            # --- Normalize output to text ---
+            # --- Normalize output to text (УЛУЧШЕННАЯ ВЕРСИЯ) ---
             def _coerce_out(o: Any) -> str:
-                # Generator / iterator: concatenate yielded chunks
+                """Более надежная конвертация результата llama_cpp в текст."""
                 try:
                     if o is None:
                         return ''
                     if isinstance(o, str):
                         return o
-                    # llama_cpp may return list[dict] or dict
+                    # dict (return_dict_in_generate=True)
                     if isinstance(o, dict):
-                        # common key patterns
-                        for k in ('text', 'generated_text'):
+                        for k in ('text', 'generated_text', 'content'):
                             v = o.get(k)
-                            if isinstance(v, str):
+                            if isinstance(v, str) and v.strip():
                                 return v
-                            if isinstance(v, list):
-                                return '\n'.join(str(x) for x in v)
+                            if isinstance(v, list) and v:
+                                text_parts = [str(x) for x in v if str(x).strip()]
+                                if text_parts:
+                                    return '\n'.join(text_parts)
                         if 'choices' in o and isinstance(o['choices'], list) and o['choices']:
                             ch0 = o['choices'][0]
                             if isinstance(ch0, dict):
-                                v = ch0.get('text') or ch0.get('generated_text')
-                                if isinstance(v, str):
-                                    return v
-                        # fallback stringified
+                                for k in ('text', 'generated_text', 'message'):
+                                    v = ch0.get(k)
+                                    if isinstance(v, str) and v.strip():
+                                        return v
+                                    elif isinstance(v, dict) and 'content' in v:
+                                        content = v['content']
+                                        if isinstance(content, str) and content.strip():
+                                            return content
+                        if 'sequences' in o and o['sequences']:
+                            sequences = o['sequences']
+                            if hasattr(sequences, '__len__') and len(sequences) > 0:
+                                seq = sequences[0]
+                                if hasattr(self.model, 'tokenizer') and hasattr(self.model.tokenizer, 'decode'):
+                                    try:
+                                        decoded = self.model.tokenizer.decode(seq, skip_special_tokens=True)
+                                        if isinstance(decoded, str) and decoded.strip():
+                                            return decoded
+                                    except Exception:
+                                        pass
+                                if hasattr(seq, '__iter__'):
+                                    try:
+                                        return ''.join(str(token) for token in seq)
+                                    except Exception:
+                                        pass
+                        for k, v in o.items():
+                            if isinstance(v, str) and v.strip() and k not in ['model', 'id', 'object']:
+                                return v
                         return str(o)
-                    # iterable chunks (generator)
-                    # Explicit generator handling: consume and capture StopIteration.value if present
+                    # генератор (итератор)
                     import types as _types
                     if isinstance(o, _types.GeneratorType):
-                        parts: list[str] = []
-                        final_obj: Any = None
-                        while True:
+                        parts = []
+                        final_obj = None
+                        max_chunks = 1000
+                        chunk_count = 0
+                        while chunk_count < max_chunks:
                             try:
                                 chunk = next(o)
-                            except StopIteration as si:  # generator finished; maybe has value
+                                chunk_count += 1
+                            except StopIteration as si:
                                 try:
                                     final_obj = getattr(si, 'value', None)
                                 except Exception:
@@ -1288,71 +1362,66 @@ class SaigaBrain:
                                 break
                             except Exception:
                                 break
-                            # accumulate chunk
                             if isinstance(chunk, dict):
-                                txt = chunk.get('text') or chunk.get('generated_text')
-                                if isinstance(txt, str):
+                                txt = chunk.get('text') or chunk.get('generated_text') or chunk.get('content')
+                                if isinstance(txt, str) and txt.strip():
                                     parts.append(txt)
-                                else:
-                                    chs = chunk.get('choices')
-                                    if isinstance(chs, list) and chs:
-                                        c0 = chs[0]
-                                        if isinstance(c0, dict):
-                                            vt = c0.get('text') or c0.get('generated_text')
-                                            if isinstance(vt, str):
-                                                parts.append(vt)
-                            elif isinstance(chunk, str):
+                                elif 'choices' in chunk and isinstance(chunk['choices'], list) and chunk['choices']:
+                                    c0 = chunk['choices'][0]
+                                    if isinstance(c0, dict):
+                                        txt = c0.get('text') or c0.get('generated_text')
+                                        if isinstance(txt, str) and txt.strip():
+                                            parts.append(txt)
+                            elif isinstance(chunk, str) and chunk.strip():
                                 parts.append(chunk)
                             else:
-                                parts.append(str(chunk))
+                                chunk_str = str(chunk).strip()
+                                if chunk_str and not chunk_str.startswith('<') and len(chunk_str) < 1000:
+                                    parts.append(chunk_str)
                             if sum(len(p) for p in parts) > 8000:
                                 break
-                        # If final_obj looks like completion dict, parse it too
-                        if isinstance(final_obj, dict):
-                            tail_txt = final_obj.get('text') or final_obj.get('generated_text')
-                            if isinstance(tail_txt, str) and tail_txt.strip():
-                                parts.append(tail_txt)
-                        if isinstance(final_obj, dict):
-                            # если финальный объект есть, но текст не извлечён
-                            if not any(isinstance(final_obj.get(k), str) and final_obj.get(k) for k in ('text','generated_text')) and not parts:
-                                try:
-                                    if self._log:
-                                        self._log.warning('saiga.generate.stop_value_empty')
-                                    else:
-                                        logger.warning('saiga.generate.stop_value_empty')
-                                except Exception:
-                                    pass
-                        if not parts and isinstance(final_obj, dict):
-                            # maybe only final value has text
-                            for k in ('text','generated_text'):
-                                v = final_obj.get(k) if isinstance(final_obj, dict) else None
-                                if isinstance(v, str):
-                                    parts.append(v); break
-                        if not parts and final_obj is not None:
-                            parts.append(str(final_obj))
+                        if final_obj and isinstance(final_obj, dict):
+                            final_txt = final_obj.get('text') or final_obj.get('generated_text')
+                            if isinstance(final_txt, str) and final_txt.strip():
+                                parts.append(final_txt)
                         if parts:
-                            return ''.join(parts)
+                            result = ''.join(parts)
+                            if result.strip():
+                                return result
                         return ''
+                    # другие итерируемые объекты
                     if hasattr(o, '__iter__') and not isinstance(o, (bytes, bytearray)):
                         try:
                             parts = []
-                            for i, chunk in enumerate(o):
-                                if isinstance(chunk, str):
+                            for chunk in o:
+                                if isinstance(chunk, str) and chunk.strip():
                                     parts.append(chunk)
                                 elif isinstance(chunk, dict):
                                     txt = chunk.get('text') or chunk.get('generated_text')
-                                    if isinstance(txt, str):
+                                    if isinstance(txt, str) and txt.strip():
                                         parts.append(txt)
                                 else:
-                                    parts.append(str(chunk))
+                                    chunk_str = str(chunk).strip()
+                                    if chunk_str and len(chunk_str) < 1000:
+                                        parts.append(chunk_str)
                                 if sum(len(p) for p in parts) > 8000:
                                     break
                             if parts:
-                                return ''.join(parts)
+                                result = ''.join(parts)
+                                if result.strip():
+                                    return result
                         except Exception:
                             pass
-                    return str(o)
-                except Exception:
+                    result = str(o)
+                    return result if len(result) < 10000 else result[:10000]
+                except Exception as e:
+                    try:
+                        if self._log:
+                            self._log.error('saiga._coerce_out.failed', error=str(e), type=type(o).__name__)
+                        else:
+                            logger.error('_coerce_out failed: %s (type: %s)', e, type(o).__name__)
+                    except Exception:
+                        pass
                     return ''
 
             text = _coerce_out(out)
@@ -1366,9 +1435,10 @@ class SaigaBrain:
                 except Exception:
                     pass
                 try:
+                    # Для retry используем естественные параметры, не ограничиваем
                     retry_kwargs = {
                         'max_tokens': gen_kwargs.get('max_tokens', 64),
-                        'temperature': max(0.2, float(gen_kwargs.get('temperature', 0.3))),
+                        'temperature': gen_kwargs.get('temperature', 0.3),  # из оригинальных параметров
                         'top_p': gen_kwargs.get('top_p', 0.95),
                         'top_k': gen_kwargs.get('top_k', 40),
                         'repeat_penalty': gen_kwargs.get('repeat_penalty', 1.1),
@@ -1495,33 +1565,29 @@ class SaigaBrain:
                         try:
                             _tokenize = getattr(self.model, 'tokenize', None)
                             if callable(_tokenize):
-                                prompt_tokens = _tokenize(prompt_with_system)  # type: ignore[call-arg]
+                                # ИСПРАВЛЕНИЕ: сразу используем bytes для llama-cpp-python
+                                if isinstance(prompt_with_system, str):
+                                    prompt_bytes = prompt_with_system.encode('utf-8')
+                                else:
+                                    prompt_bytes = prompt_with_system
+                                prompt_tokens = _tokenize(prompt_bytes)  # type: ignore[call-arg]
                             else:
                                 prompt_tokens = None
                         except Exception:
-                            try:
-                                _tokenize = getattr(self.model, 'tokenize', None)
-                                if callable(_tokenize):
-                                    prompt_tokens = _tokenize(prompt_with_system.encode('utf-8'))  # type: ignore[call-arg]
-                                else:
-                                    prompt_tokens = None
-                            except Exception:
-                                prompt_tokens = None
+                            prompt_tokens = None
                         try:
                             _tokenize = getattr(self.model, 'tokenize', None)
                             if callable(_tokenize):
-                                gen_tokens = _tokenize(text)  # type: ignore[call-arg]
+                                # ИСПРАВЛЕНИЕ: сразу используем bytes для llama-cpp-python
+                                if isinstance(text, str):
+                                    text_bytes = text.encode('utf-8')
+                                else:
+                                    text_bytes = text
+                                gen_tokens = _tokenize(text_bytes)  # type: ignore[call-arg]
                             else:
                                 gen_tokens = None
                         except Exception:
-                            try:
-                                _tokenize = getattr(self.model, 'tokenize', None)
-                                if callable(_tokenize):
-                                    gen_tokens = _tokenize(text.encode('utf-8'))  # type: ignore[call-arg]
-                                else:
-                                    gen_tokens = None
-                            except Exception:
-                                gen_tokens = None
+                            gen_tokens = None
 
                         if prompt_tokens and gen_tokens:
                             N = 128
@@ -1621,6 +1687,33 @@ class SaigaBrain:
                             logger.debug('saiga.raw_output len=%d prefix_match_count=%d', len(text or ''), getattr(self, 'last_prefix_match_count', 0))
                     except Exception:
                         pass
+                
+                # Сохраняем токены для surprisal анализа 
+                if text and self.model is not None:
+                    try:
+                        _tokenize = getattr(self.model, 'tokenize', None)
+                        if callable(_tokenize):
+                            # Сохраняем токены ответа для системы surprisal
+                            # ИСПРАВЛЕНИЕ: конвертируем строку в bytes для llama-cpp-python
+                            if isinstance(text, str):
+                                text_bytes = text.encode('utf-8')
+                            else:
+                                text_bytes = text
+                            self.last_tokens = _tokenize(text_bytes)
+                            # Логируем успешную токенизацию
+                            if self._log:
+                                self._log.debug('saiga.tokens_saved', count=len(self.last_tokens) if self.last_tokens else 0)
+                        else:
+                            self.last_tokens = None
+                    except Exception as e:
+                        if self._log:
+                            self._log.warning('saiga.tokenization_failed', error=str(e))
+                        else:
+                            logger.warning('Saiga tokenization failed: %s', e)
+                        self.last_tokens = None
+                else:
+                    self.last_tokens = None
+                    
             except Exception:
                 pass
 

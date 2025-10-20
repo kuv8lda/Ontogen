@@ -41,6 +41,11 @@ from typing import Optional, Dict, Any
 NORMALIZED_KEYS = (
     'novelty','sentiment','curiosity','surprise','trust','valence','arousal','mood','dopamine_spike','prediction_error'
 )
+# Schema version (semver-like): MAJOR.MINOR.PATCH
+# MAJOR: breaking changes (field removal, type change)
+# MINOR: backward-compatible additions (new optional fields)
+# PATCH: documentation/formatting fixes
+# Current: 1 (initial schema, Iteration A)
 SCHEMA_VERSION = 1
 
 class MetricsEmitter:
@@ -100,12 +105,12 @@ class MetricsEmitter:
              state_after: Optional[Dict[str, Any]]=None) -> None:
         if not self.enabled:
             return
-        ts = datetime.datetime.utcnow().isoformat(timespec='milliseconds')+'Z'
+        ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
         row = {
             'ts': ts,
             'step': step,
             'mapping_version': mapping_version,
-            'metrics_schema_version': SCHEMA_VERSION,
+            'metrics_schema_version': SCHEMA_VERSION,  # Always emit current version
         }
         for k in NORMALIZED_KEYS:
             val = locals().get(k)

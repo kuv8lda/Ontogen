@@ -35,6 +35,7 @@ memory_backups/
 data/
 # General backups & archives
 backups/
+archive/
 # keep training_data source, ignore large generated shards
 # (adjust pattern if needed)
 # data/training_data/generated/

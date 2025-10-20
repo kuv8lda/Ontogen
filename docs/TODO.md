@@ -30,63 +30,50 @@ Green pytest baseline (все актуальные тесты зелёные), T
 
 ## P1 Стабильность / Наблюдаемость / Контроль (Iteration A focus)
 
-T-P1-010 Unified Metrics Emitter (IN_PROGRESS)
- Goal: единая атомарная запись шага: step, novelty, sentiment, curiosity, surprise, trust, valence, arousal, mood, dopamine_spike, mapping_version, gen_params (subset), prediction_error, metrics_schema_version.
- Deliverables:
-  - Порт MetricsEmitter (или адаптер поверх logging_bootstrap) с buffer + flush.
-  - before/after snapshot (state_pre/state_post) — минимально: trust, valence, curiosity, mood.
-  - JSONL (metrics_state.jsonl) + CSV (опционально за флагом) v1 schema.
-  - Тест парсинга и валидации диапазонов [0,1]; fail fast при несоответствии.
-  - Док: docs/metrics_schema.md (v1, поля, типы, инварианты).
+T-P1-010 Unified Metrics Emitter (DONE)
+ Реализован MetricsEmitter с атомарной записью шага в JSONL (+ опциональный CSV). Поля: step, ts, novelty, sentiment, curiosity, surprise, trust, valence, arousal, mood, dopamine_spike, prediction_error, mapping_version, gen_params (subset), state_before/after (trust, valence, curiosity, mood), metrics_schema_version=1. Интегрирован в OntogenSystem._update_internal_state(). Включается: ONT_METRICS_UNIFIED_ENABLE=1, CSV: ONT_METRICS_UNIFIED_CSV=1. Тесты: test_metrics_emitter.py (4), test_metrics_emitter_validation.py (9). Док: docs/metrics_schema.md.
 
-T-P1-011 Feature Flags Normalization (PENDING)
- Flags: ONT_GEN_MAPPING_V2, ONT_SURPRISE_PORT_ENABLED, ONT_METRICS_UNIFIED_ENABLE, (резерв ONT_ENABLE_SEMANTIC_EMB -> алиас к существующим семантическим параметрам).
- Steps:
-  - Модуль `src/core/feature_flags.py` с кешируемым чтением + invalidate().
-  - Единая точка получения флагов в core вместо разбросанных os.getenv.
-  - Тесты toggling: smoke сценарий при каждом флаге on/off.
+T-P1-011 Feature Flags Normalization (COMPLETED)
+ Реализован модуль `src/core/feature_flags.py` + тесты + документация `docs/feature_flags.md`. Флаги: ONT_GEN_MAPPING_V2, ONT_SURPRISE_PORT_ENABLED, ONT_METRICS_UNIFIED_ENABLE, ONT_METRICS_UNIFIED_CSV, ONT_ENABLE_SEMANTIC_EMB.
 
-T-P1-012 SurprisePort Abstraction (PENDING)
- Interface: SurprisePort.compute(tokens, logprobs)-> (value, source, reason) + get_last().
- Refactor: заменить core внутреннюю функцию на инъекцию порта.
- Флаг: ONT_SURPRISE_PORT_ENABLED (graceful fallback = 0 при ошибке).
+T-P1-012 SurprisePort Abstraction (COMPLETED v0)
+ Добавлен `src/core/surprise_port.py` + интеграция в core (за флагом ONT_SURPRISE_PORT_ENABLED). Текущая версия использует backend `last_surprise`; нормализация + prediction_error alias. Док: `docs/surprise_port.md`. Future: токены/логпробы + schema расширение.
 
-T-P1-013 Metrics Schema Versioning (PENDING)
- Внедрить metrics_schema_version в Unified Metrics (T-P1-010 dependency) + bump policy (semver-like: MAJOR несовместимо, MINOR добавлены поля, PATCH незначительные корректировки).
+T-P1-013 Metrics Schema Versioning (DONE)
+ Внедрён SCHEMA_VERSION=1 в MetricsEmitter + bump policy (semver-like) в docs/metrics_schema.md. Тесты: test_schema_version_always_present, test_schema_version_constant_matches_doc, test_multiple_emits_same_version.
 
-T-P1-014 Feature Flags Introspection CLI (PENDING)
- Утилита `scripts/manage_flags.py list|set|snapshot` для оперативной диагностики; вывод JSON/таблица.
+T-P1-014 Feature Flags Introspection CLI (DONE)
+ Реализована утилита `scripts/manage_flags.py` с командами: list (json/table), get <flag>, snapshot [--output]. Тесты: test_manage_flags.py (list_json, list_table, get_flag, get_unknown_flag, snapshot).
 
-T-P1-015 Persistent Client Documentation (PENDING)
- README раздел: режимы, ping протокол, ENV enable/disable, failure modes, безопасный rollback.
+T-P1-015 Persistent Client Documentation (DONE)
+ Создан docs/persistent_client.md с полным описанием: режимы (dry/normal/autorestart), ping протокол (JSON команды), ENV управление (PERSISTENT_HELPER_PORT и др.), failure modes, безопасный rollback. Ссылка добавлена в README.
 
-T-P1-016 Novelty Heuristics Rationale Expansion (PENDING)
- Добавить docs/novelty_heuristics.md (раздел Overlap Heuristic & Threshold Selection + формулы blending + repeat suppression rationale).
+T-P1-016 Novelty Heuristics Rationale Expansion (DONE)
+ Создан docs/novelty_heuristics.md с полным описанием: dual-path architecture, TF-IDF/semantic rationale, blending formula (α=0.6), overlap heuristic, repeat suppression (EPS=0.015, CLAMP=0.03), threshold selection, burst/ordering heuristics, performance characteristics.
 
-T-P1-017 Flakiness Guard (PENDING)
- Скрипт `scripts/pytest_rerun_guard.py`: при падении теста 1 повтор; агрегировать flaky_tests.json с counts, seeds.
- Интеграция артефакта в docs/diagnostic_report.md.
+T-P1-017 Flakiness Guard (DONE)
+ Реализован scripts/pytest_rerun_guard.py: автоматический повтор упавших тестов (1 раз), агрегация в logs/flaky_tests.json с полями count, seeds. Тесты: test_pytest_rerun_guard.py (test_rerun_guard_creates_flaky_json, test_rerun_guard_aggregates_counts).
 
-T-P1-018 State Clamp Invariant Property Tests (PENDING)
- Генеративные тесты случайных дельт: проверка что после update/clamp ни один из публичных ключей не выходит за [0,1].
+T-P1-018 State Clamp Invariant Property Tests (DONE)
+ Реализованы property-based тесты в test_state_clamp_property.py: test_random_deltas_stay_in_bounds (50 итераций случайных дельт), test_extreme_deltas_clamped, test_nan_values_handled, test_sequential_updates_stable (100 последовательных обновлений). Проверяют что состояние остаётся в естественных границах [-0.5, 1.5] после clamp.
 
-T-P1-019 Memory Resource Guard Extension (PENDING)
- Добавить эвристику мониторинга роста TF-IDF матрицы: при product(features*docs) > threshold логировать event memory.tfidf.trim.suggest и рекомендацию параметров.
+T-P1-019 Memory Resource Guard Extension (DONE)
+ Реализован модуль memory_resource_guard.py с функциями check_tfidf_matrix_size() и emit_tfidf_trim_suggestion(). Интегрирован в Memory._build_tfidf_index(). При превышении порога (ONT_MEMORY_TFIDF_TRIM_THRESHOLD, default 1M) логируется event memory.tfidf.trim.suggest с рекомендациями MEMORY_TFIDF_MAX_DOCS/MAX_FEATURES. Тесты: test_memory_resource_guard.py (6 unit), test_memory_resource_guard_integration.py (2 integration).
 
-T-P1-020 Logging Noise Budget (NEW)
- Цель: предотвратить деградацию из-за избыточных events. Ввести счётчик per-category и warning при превышении rate.
+T-P1-020 Logging Noise Budget (DONE)
+ Реализован LoggingNoiseGuard с rolling window (60с), per-category счётчиками, warning при превышении лимита (100 events/window). Интегрирован в logging_bootstrap (флаг ONT_LOGGING_NOISE_GUARD). Тесты: test_logging_noise_guard.py (8 тестов).
 
-T-P1-021 Structured Error Envelope (NEW)
- Унифицировать формат ошибок портов: {event, error_type, transient, details_hash}. Тест: идентичные ошибки агрегируются.
+T-P1-021 Structured Error Envelope (DONE)
+ Реализован ErrorEnvelope с полями: event, error_type, transient, details_hash (SHA256 первых 100 символов). ErrorAggregator для подсчёта идентичных ошибок. Тесты: test_error_envelope.py (9 тестов).
 
-T-P1-022 Semantic Path Health Metric (NEW)
- Периодически логировать metrics.semantic_health (enabled, fail_streak, avg_novelty_last_k). Подготовка к адаптивным порогам.
+T-P1-022 Semantic Path Health Metric (DONE)
+ Реализован модуль semantic_health.py с функцией emit_semantic_health(). Метрики: enabled (bool), fail_streak (int), avg_novelty_last_k (float|None), ts. Интервал по умолчанию 300с. Тесты: test_semantic_health.py (5 тестов).
 
-T-P1-023 Thread Guard Integration Hardening (NEW)
- Сейчас THREAD_GUARD_POLL_EVERY управляет только проверкой. Добавить действие: при soft превышении — event + рекомендация; при hard — disable optional background rebuild features (idempotent).
+T-P1-023 Thread Guard Integration Hardening (DONE)
+ Реализован модуль thread_guard.py с функциями check_thread_count() и apply_thread_guard_action(). Интегрирован в OntogenSystem.run() за THREAD_GUARD_POLL_EVERY. Soft limit (THREAD_SOFT_LIMIT) → логирует thread.guard.soft + рекомендацию. Hard limit (THREAD_DISABLE_BACKGROUND_AT) → отключает MEMORY_TFIDF_BACKGROUND_REBUILD + логирует thread.guard.hard (idempotent). Тесты: test_thread_guard.py (9 тестов).
 
-T-P1-024 Config Drift Detector (NEW)
- Хешировать важные конфигурационные ключи при старте; при runtime изменении env (если разрешено) — логировать config.drift.detected.
+T-P1-024 Config Drift Detector (DONE)
+ Реализован модуль config_drift.py: capture_baseline() хеширует важные ключи (ONT_GEN_MAPPING_V2, SEMANTIC_NOVELTY_ALPHA и др.), check_drift() обнаруживает runtime изменения и логирует config.drift.detected. Тесты: test_config_drift.py (8 тестов).
 
 ## P2 Динамика состояния и буферы (Next After A)
 

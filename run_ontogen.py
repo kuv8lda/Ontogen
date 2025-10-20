@@ -2,11 +2,22 @@ import os
 import sys
 import logging
 
-# Ensure src/core is on sys.path so imports like `from memory import Memory` work
+# Runtime path bootstrap strategy (updated 2025-10):
+# We add the top-level 'src' directory to sys.path so that the package layout
+# `src.core` (with its internal relative imports like `from .brain import Brain`)
+# resolves correctly. The previous approach added only `src/core` and then did
+# `import core`, which loaded `core.py` as a top-level module (NOT a package),
+# breaking all relative imports (`from .brain import Brain`) with
+# "attempted relative import with no known parent package".
+# We keep a fallback to the legacy behavior just in case, but primary path is src/.
 ROOT = os.path.dirname(os.path.abspath(__file__))
-CORE_PATH = os.path.join(ROOT, "src", "core")
-if CORE_PATH not in sys.path:
-    sys.path.insert(0, CORE_PATH)
+SRC_PATH = os.path.join(ROOT, "src")
+if SRC_PATH not in sys.path:
+    sys.path.insert(0, SRC_PATH)
+
+# (Optional) legacy fallback: retain ability to import top-level modules that were
+# previously injected when only src/core was added.
+LEGACY_CORE_PATH = os.path.join(SRC_PATH, "core")
 
 def main():
     # import and run the project main (core.py defines main())
@@ -41,7 +52,14 @@ def main():
                 _struct_log.debug('config.validation.clean')
         except Exception:
             logging.getLogger('ontogen.runner').warning('config.validation.failed', exc_info=True)
-        import core
+        # Preferred: import packaged core module so relative imports work.
+        try:
+            from src.core import core as core  # type: ignore
+        except Exception:
+            # Fallback: emulate legacy path hack (add core directory directly and retry)
+            if LEGACY_CORE_PATH not in sys.path:
+                sys.path.insert(0, LEGACY_CORE_PATH)
+            import core  # type: ignore
     except Exception as e:
         logging.getLogger('ontogen.runner').error('import.core_failed', exc_info=True)
         raise

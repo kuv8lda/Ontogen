@@ -290,13 +290,20 @@ class Memory:
                     last_text = (recent[0].get('text') or '').strip()
                 except Exception:
                     last_text = ''
-            # 1) hash duplicate (при включенном окне)
+            # 1) hash duplicate (при включенном окне) - но с исключениями для важного контекста
             if not force_store_small_corpus and self._dedup_hash_window > 0:
                 import hashlib
                 h = hashlib.sha1(text.encode('utf-8','ignore')).hexdigest()
                 if h in self._recent_hashes:
-                    skip_reason = 'hash_duplicate'
-                else:
+                    # Проверяем, не является ли это важным эмоциональным или контекстным повтором
+                    important_keywords = ['воспитатель', 'люблю', 'боюсь', 'радуюсь', 'грустно', 'понимаю', 'чувствую']
+                    has_important_content = any(word in text.lower() for word in important_keywords)
+                    
+                    if not has_important_content:
+                        skip_reason = 'hash_duplicate'
+                    # Если важный контент - сохраняем даже при дубликате хэша
+                
+                if skip_reason != 'hash_duplicate':  # не добавляем хэш если пропускаем
                     self._recent_hashes.append(h)
                     if metadata is not None:
                         metadata['sha1'] = h
@@ -1580,6 +1587,12 @@ class Memory:
                     self._last_tfidf_doc_count = len(self._tfidf_ids)
                 except Exception:
                     pass
+                # Resource guard: check matrix size and emit suggestion if needed (T-P1-019)
+                try:
+                    from .memory_resource_guard import emit_tfidf_trim_suggestion
+                    emit_tfidf_trim_suggestion(self)
+                except Exception:
+                    pass
         except Exception:
             logger.exception('tfidf.rebuild.fail')
             self._tfidf_vectorizer = None
@@ -2589,17 +2602,36 @@ class Memory:
         """
         try:
             results: Any = None
+            logger.info(f"DEBUG retrieve_memories: query_text={query_text}, n_results={n_results}, has_embedding_provider={hasattr(self, '_embedding_provider')}")
+            
             if query_embedding is not None:
+                logger.info("DEBUG: Using provided query_embedding")
                 results = self.collection.query(query_embeddings=[query_embedding], n_results=n_results, where=where)  # type: ignore[arg-type]
             elif query_text is not None:
                 try:
-                    results = self.collection.query(query_texts=[query_text], n_results=n_results, where=where)  # type: ignore[arg-type]
-                except Exception:
+                    # Используем наш embedding provider вместо внутреннего ChromaDB provider
+                    # для совместимости размерностей (32 vs 384)
+                    if self._embedding_provider:
+                        logger.info("DEBUG: Using embedding provider")
+                        query_emb = self._embedding_provider.embed(query_text)
+                        logger.info(f"DEBUG: Generated embedding with dimension {len(query_emb)}")
+                        results = self.collection.query(query_embeddings=[query_emb], n_results=n_results, where=where)  # type: ignore[arg-type]
+                        logger.info(f"DEBUG: Query succeeded, got {len(results.get('documents', [[]])[0])} results")
+                    else:
+                        logger.info("DEBUG: No embedding provider, using query_texts")
+                        # Если нет embedding provider, пробуем query_texts (может упасть)
+                        results = self.collection.query(query_texts=[query_text], n_results=n_results, where=where)  # type: ignore[arg-type]
+                except Exception as e:
+                    logger.warning(f"DEBUG: Query failed, using fallback: {e}")
                     # fallback — вернём всё, если query API неожиданно упал
                     results = self.collection.get()
             else:
+                logger.info("DEBUG: No query provided, returning all documents")
                 results = self.collection.get()
-            return self._normalize_results(results)
+            
+            normalized = self._normalize_results(results)
+            logger.info(f"DEBUG: Returning {len(normalized)} normalized results")
+            return normalized
         except Exception as e:
             logger.exception('Ошибка retrieve_memories')
             return []

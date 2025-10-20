@@ -48,15 +48,29 @@ class ResponseCleaner:
         return text
 
     def _strip_garbage(self, text: str) -> str:
-        text = re.sub(r'[^а-яА-ЯёЁ\s]{6,}', ' ', text)
-        text = re.sub(r'[\u0080-\u00ff]', '', text)
+        # Убираем только очевидные технические артефакты
+        # НЕ удаляем обычные слова и символы!
+        
+        # Убираем только явные токены модели
+        text = re.sub(r'<\|.*?\|>', '', text)  # специальные токены
+        text = re.sub(r'\[INST\]|\[\/INST\]', '', text)  # инструкционные токены
+        
+        # Убираем очевидные кодировочные артефакты (но не обычную пунктуацию)
+        text = re.sub(r'[\u0080-\u00ff]', '', text)  # расширенные ASCII символы
+        
+        # Убираем только непечатаемые символы (но оставляем пробелы, табы, переносы)
         text = ''.join(c for c in text if ord(c) >= 32 or c in ' \t\n\r')
+        
         return text
 
     def _apply_filters(self, text: str) -> str:
+        # Отключаем дополнительные фильтры для единственного разработчика
+        # Онтоген должен иметь свободу выражения без излишней цензуры
         try:
-            from improved_filters import ResponseFilter
-            text = ResponseFilter.clean_response(text)
+            # Комментируем фильтры - они не нужны для частного использования
+            # from improved_filters import ResponseFilter
+            # text = ResponseFilter.clean_response(text)
+            logger.debug('Content filtering disabled for single developer mode')
         except Exception:
             logger.debug('improved_filters unavailable or failed; skipping extra filters')
         return text
