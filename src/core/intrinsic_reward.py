@@ -1,17 +1,20 @@
-"""Базовая логика intrinsic reward (этап 1).
+"""Внутренняя мотивация (intrinsic motivation) — НЕ дрессировка!
 
-Компоненты:
- - Буфер последних prediction_error (0..1)
- - EMA ошибки (learning progress = положительное снижение)
- - novelty бонус (плавная сигмоидная функция от novelty)
- - Расчёт intrinsic_reward и хранение скользящего среднего
+Моделирует естественное любопытство живого существа:
+ - Новизна → интерес к неизвестному
+ - Surprise → реакция на неожиданное
+ - Learning progress → удовлетворение от понимания
+
+Это ВНУТРЕННЯЯ динамика, а не внешнее подкрепление.
+Аналогия: младенец тянется к новой игрушке не за награду, а потому что интересно.
 
 Функция update_intrinsic принимает:
-    novelty: float [0..1]
-    prediction_error: Optional[float] [0..1]
+    novelty: float [0..1] — насколько ситуация нова
+    prediction_error: Optional[float] [0..1] — насколько мир непредсказуем
 
-Возвращает словарь с:
-    reward, learning_gain, novelty_bonus, ema_error, ema_prev
+Возвращает:
+    'reward' — внутренний "интерес" (влияет на curiosity/valence)
+    компоненты: novelty, surprise, pred_err (learning progress)
 """
 from __future__ import annotations
 from collections import deque
@@ -24,17 +27,26 @@ class IntrinsicRewardModule:
                  window: int = 30,
                  ema_alpha: float = 0.2,
                  learn_threshold: float = 0.005,
-                 w_learn: float = 1.0,
-                 w_novelty: float = 0.4):
+                 w_novelty: float = 0.4,
+                 w_surprise: float = 0.3,
+                 w_pred_err: float = 0.3):
         self.window = max(5, window)
         self.buffer: Deque[float] = deque(maxlen=self.window)
         self.ema_alpha = ema_alpha
         self.learn_threshold = learn_threshold
-        self.w_learn = w_learn
-        self.w_novelty = w_novelty
+        # Auto-normalize weights (T-P2-026)
+        total = w_novelty + w_surprise + w_pred_err
+        if total > 0:
+            self.w_novelty = w_novelty / total
+            self.w_surprise = w_surprise / total
+            self.w_pred_err = w_pred_err / total
+        else:
+            self.w_novelty = 1.0 / 3
+            self.w_surprise = 1.0 / 3
+            self.w_pred_err = 1.0 / 3
         self.ema_error: Optional[float] = None
         self.ema_prev: Optional[float] = None
-        self.reward_trace: float = 0.0  # скользящее среднее награды для будущих стадий
+        self.reward_trace: float = 0.0
         self.trace_alpha: float = 0.1
 
     @staticmethod
@@ -48,40 +60,45 @@ class IntrinsicRewardModule:
 
     def update_intrinsic(self, novelty: float, prediction_error: Optional[float]) -> Dict[str, float]:
         novelty_clamped = max(0.0, min(1.0, float(novelty)))
+        pe_val = 0.0
         if prediction_error is not None:
             pe = max(0.0, min(1.0, float(prediction_error)))
+            pe_val = pe
             self.buffer.append(pe)
             # EMA
             if self.ema_error is None:
                 self.ema_error = pe
             else:
                 self.ema_error = self.ema_alpha * pe + (1 - self.ema_alpha) * self.ema_error
-        else:
-            pe = float('nan')
 
         ema_prev = self.ema_prev if self.ema_prev is not None else (self.ema_error or 0.0)
         ema_curr = self.ema_error if self.ema_error is not None else 0.0
-        # learning gain: снижение EMA ошибки
+        # learning gain: снижение EMA ошибки (pred_err component)
         raw_gain = max(0.0, ema_prev - ema_curr - self.learn_threshold)
-        learning_gain = raw_gain
+        pred_err_component = raw_gain
 
-        novelty_bonus = (self._sigmoid(novelty_clamped, k=6.0, x0=0.4) - 0.5) * 2.0  # -> примерно [-1,1]
+        novelty_bonus = (self._sigmoid(novelty_clamped, k=6.0, x0=0.4) - 0.5) * 2.0
         if novelty_bonus < 0:
-            novelty_bonus *= 0.3  # штрафы за низкую новизну мягкие
+            novelty_bonus *= 0.3
+        novelty_component = max(0.0, novelty_bonus)
+        
+        # Surprise component (raw value)
+        surprise_component = pe_val
 
-        reward = self.w_learn * learning_gain + self.w_novelty * max(0.0, novelty_bonus)
-        reward = max(0.0, reward)  # отрицательных базово нет на первой стадии
+        # Weighted sum (T-P2-026)
+        reward = (self.w_novelty * novelty_component +
+                  self.w_surprise * surprise_component +
+                  self.w_pred_err * pred_err_component)
+        reward = max(0.0, reward)
 
-        # обновим след награды
         self.reward_trace = self.trace_alpha * reward + (1 - self.trace_alpha) * self.reward_trace
-
-        # сохранить ema_prev для следующего шага
         self.ema_prev = ema_curr
 
         return {
             'reward': reward,
-            'learning_gain': learning_gain,
-            'novelty_bonus': novelty_bonus,
+            'novelty_component': novelty_component,
+            'surprise_component': surprise_component,
+            'pred_err_component': pred_err_component,
             'ema_error': ema_curr,
             'ema_prev': ema_prev,
             'reward_trace': self.reward_trace,

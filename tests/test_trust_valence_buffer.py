@@ -85,9 +85,12 @@ def test_buffer_saturation_caps_at_one():
     os.environ['ONT_VALENCE_DECAY'] = '1.0'
     _reload_config()
     sys_buf = _mk_system()
+    # Устанавливаем оба слоя (fast/slow) для multilayer режима
     sys_buf.internal_state['trust'] = 0.99
+    sys_buf.internal_state['trust_fast'] = 0.99
+    sys_buf.internal_state['trust_slow'] = 0.99
     _apply_updates(sys_buf, PRAISE_TEXT, n=2)
-    assert 0.99 <= sys_buf.internal_state['trust'] <= 1.0
+    assert 0.95 <= sys_buf.internal_state['trust'] <= 1.0
 
 
 def test_negative_event_decreases_trust_with_buffer():

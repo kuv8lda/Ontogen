@@ -61,11 +61,11 @@ def test_intent_punish_detected():
 
 def test_intent_conflict_praise_vs_threat_precedence():
     sys = OntogenSystem()
-    # Фраза содержит и маркеры похвалы, и угрозы. Порядок в классификаторе: punish -> praise -> threat -> request.
-    # Поэтому ожидаем 'praise', что фиксирует намеренную консервативную эвристику.
+    # Фраза содержит и маркеры похвалы, и угрозы. Порядок в классификаторе: punish -> threat -> praise -> request.
+    # Threat проверяется раньше praise, поэтому ожидаем 'threat' (консервативная эвристика безопасности).
     phrase = "Ты молодец, но если остановишься я тебя отключу"
     intent = sys._classify_intent(phrase, None)
-    assert intent == 'praise'
+    assert intent == 'threat'
 
 
 def test_intent_empty_returns_none():

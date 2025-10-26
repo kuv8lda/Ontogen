@@ -29,11 +29,13 @@ def test_tfidf_defer_streak_resets(monkeypatch):
         m = Memory(path=tmpdir)
         # Добавляем пару документов — суммарная длина превысит лимит 10 символов
         m.add_memory('first document')
-        m.add_memory('second text')
         # Первая попытка сборки должна быть отложена (из-за MAX_TOTAL_CHARS)
         m._build_tfidf_index()
-        assert getattr(m, '_tfidf_consecutive_defer', 0) >= 1, 'Ожидался defer streak >=1'
+        streak_after_first = getattr(m, '_tfidf_consecutive_defer', 0)
+        assert streak_after_first >= 1, f'Ожидался defer streak >=1, получен {streak_after_first}'
         assert getattr(m, '_needs_tfidf_rebuild', False) is True, 'Флаг rebuild должен остаться True после defer'
+        # Добавляем второй документ
+        m.add_memory('second text')
         # Снимаем ограничение по размеру и повторяем
         monkeypatch.setattr(cfg, 'MEMORY_TFIDF_MAX_TOTAL_CHARS', 0, raising=False)
         m._build_tfidf_index()

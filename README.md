@@ -17,14 +17,18 @@ python -m pip install -e .
 python run_ontogen.py
 ```
 
-## Current Iteration (A)
-Active goals:
-1. Unified Metrics Emitter (state + generation snapshot, schema versioning).
-2. Централизованный слой feature flags (env → cached interface).
-3. SurprisePort абстракция (единый источник surprisal/prediction error).
-4. Документация: обновление и выравнивание по фактическим настройкам и флагам.
+## Current Iteration (B)
+**Iteration A (COMPLETED)**: Unified Metrics, Feature Flags, SurprisePort, Documentation hardening.
 
-См. актуальный список задач в `docs/TODO.md`.
+**Iteration B (ACTIVE)**: State dynamics & buffers, creative autonomy foundation, internal world prototype.
+
+Active goals:
+1. ✅ P2 завершён: Mapping V1/V2 baseline, Parameter sweep expansion, Trust/Valence buffers, Saturation caps.
+2. ✅ P3 завершён: CLI tooling, scenarios, correlation monitoring, metrics export, cleanup & documentation.
+3. 🔄 Creative Autonomy Foundation (T-P4-046/047/048) — спонтанная генерация, originality tracking.
+4. 🔄 Internal World MVP (T-P4-049) — траектория в семантическом пространстве, динамические окна.
+
+См. актуальный список задач в `docs/TODO.md` и отчёты `docs/P2_COMPLETION_REPORT.md`, `docs/P3_CLEANUP_REPORT.md`.
 
 ## Unified Metrics (Implemented)
 Модуль `MetricsEmitter` (T-P1-010) реализован:
@@ -56,10 +60,22 @@ Legacy CSV метрики постепенно выводятся (см. `docs/m
 ## Sentiment & Intent
 SentimentPort (rule-based, опционально HF модель) уже реализован (`src/core/sentiment_port.py`), интеграция в unified metrics произойдёт при вводе эмиттера. Intent классификатор пока rule-based внутри core; формализация в отдельном `intent_classifier.py` запланирована в Iteration B.
 
+## Generation Parameter Mapping (V1 vs V2)
+Два режима маппирования внутреннего состояния на параметры генерации (T-P2-023):
+- **V1 (linear)**: простое линейное масштабирование (baseline)
+- **V2 (non-linear)**: многофакторная динамика с mood, trust, dopamine
+
+Переключение: флаг `ONT_GEN_MAPPING_V2` (default: 0 = V1). Подробнее: `docs/genparams_non_linear.md`.
+
 ## Parameter Sweep & Analytics
-- Parameter sweep: `scripts/tuning/parameter_sweep.py` (+ `--mapping-v2`, `--include-thresholds`).
+- Parameter sweep: `scripts/tuning/parameter_sweep.py` (T-P2-024):
+  - Базовые параметры: surprise_divisor, gains
+  - Расширенные (флаг `--include-thresholds`): SEMANTIC_NOVELTY_ALPHA, decay params, saturation caps
+  - Флаг `--mapping-v2` для тестирования V2 mapping
 - Анализ динамики: `scripts/analyze_dynamics.py` (rolling correlations, enriched summary). Выходы в `logs/dyn_analysis/`.
 - Визуализации сценариев: `scripts/visualize/scenario_heatmap.py`, scatter & correlation: `scripts/plot_novelty_curiosity.py`.
+
+Подробнее: `docs/parameter_sweep_guide.md`.
 
 ## Scenarios
 JSON сценарии в `scripts/dynamics_scenarios/` + универсальный `run_scenario.py`. Используются для воспроизводимых динамик и регрессий (novelty spikes, reward withdrawal и т.д.).
@@ -92,16 +108,29 @@ JSON сценарии в `scripts/dynamics_scenarios/` + универсальн�
 ## Data & Reproducibility
 Каталог `data/` исключён из git (см. `.gitignore`). Для обмена небольших обучающих corpora используйте артефакты (или добавляйте выборочно через `git add -f`).
 
+## Debug & Diagnostics Tools
+Инструменты для отладки и диагностики системы:
+- **Debug скрипты**: `scripts/debug/` — отладка памяти, промптов, новизны. См. [scripts/debug/README.md](scripts/debug/README.md).
+- **Diagnostics CLI**: `scripts/diagnostics/memory_diagnostics.py` — унифицированный инструмент для memory diagnostics. См. [scripts/diagnostics/README.md](scripts/diagnostics/README.md).
+- **State snapshot**: `scripts/dump_state.py` — мгновенный snapshot внутреннего состояния (json/table).
+- **Metrics export**: `scripts/export_metrics_snapshot.py` — агрегация percentiles для dashboards.
+
 ## Roadmap
 Подробности фаз и расширений — `docs/roadmap_phase1.md` и актуальный `docs/TODO.md`.
 
+## Code Quality & Maintenance
+- **Dead code audit**: `docs/DEAD_CODE_AUDIT.md` — аудит неиспользуемого кода (статус: 0 критичных, 0 потенциальных).
+- **Cleanup report**: `docs/P3_CLEANUP_REPORT.md` — отчёт о выполненном cleanup (архивирование, документация).
+- **Project structure**: `docs/PROJECT_STRUCTURE.md` — подробное описание организации файлов.
+
 ## Contributing Notes
-- Избегайте прямого вызова `os.getenv` в новых модулях → подготовить переход на feature flags слой.
+- Избегайте прямого вызова `os.getenv` в новых модулях → используйте `src/core/feature_flags.py`.
 - Все новые метрики документировать и (по возможности) добавить в unified schema.
 - Лог формата: event ключевое_слово.домен.действие, payload плоский (primitive / short lists).
+- Debug скрипты: см. документацию в `scripts/debug/README.md` и `scripts/diagnostics/README.md`.
 
 ## License / Status
 Исследовательский проект; лицензирование TBD (по умолчанию все права защищены до явного указания). Для внешних вкладов уточните условия заранее.
 
 ---
-Документ обновлён под Iteration A (unified metrics & flags). Для исторических деталей смотрите историю git.
+Документ обновлён под Iteration B (state dynamics & creative autonomy). Iteration A завершена. Для исторических деталей смотрите историю git.

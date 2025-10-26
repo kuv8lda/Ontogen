@@ -18,18 +18,65 @@ def sigmoid(x: float, k: float = 6.0, x0: float = 0.0) -> float:
         return 1.0 / (1.0 + math.exp(-k * (x - x0)))
 
 
+def map_state_v1(base: dict, internal_state: dict) -> dict:
+    """Linear mapping (V1) - simple proportional adjustments."""
+    params = dict(base)
+    if not internal_state:
+        return params
+    arousal = float(internal_state.get('arousal', 0.3))
+    curiosity = float(internal_state.get('curiosity', 0.5))
+    valence = float(internal_state.get('valence', 0.5))
+    # Linear adjustments
+    params['temperature'] = float(params.get('temperature', 0.7)) + (arousal - 0.3) * 0.5
+    params['top_p'] = float(params.get('top_p', 0.9)) + (curiosity - 0.5) * 0.1
+    params['top_k'] = int(params.get('top_k', 50) + (curiosity - 0.5) * 40)
+    return params
+
+
+def map_state_v2(base: dict, internal_state: dict) -> dict:
+    """Non-linear mapping (V2) - sigmoid-based natural dynamics."""
+    params = dict(base)
+    if not internal_state:
+        return params
+    arousal = float(internal_state.get('arousal', 0.3))
+    curiosity = float(internal_state.get('curiosity', 0.5))
+    valence = float(internal_state.get('valence', 0.5))
+    mood = float(internal_state.get('mood', 0.5))
+    trust = float(internal_state.get('trust', 0.5))
+    # Non-linear adjustments (current implementation)
+    mood_effect = (mood - 0.5) * 1.5
+    curiosity_effect = (curiosity - 0.5) * 1.0
+    arousal_effect = (arousal - 0.5) * 0.8
+    trust_effect = (trust - 0.5) * 0.6
+    dopamine_spike = float(internal_state.get('dopamine_spike', 0.0))
+    dopamine_effect = dopamine_spike * 0.4
+    final_temp = float(params.get('temperature', 0.7)) + mood_effect + curiosity_effect + arousal_effect + trust_effect + dopamine_effect
+    if final_temp < 0.1:
+        final_temp = 0.1 + (final_temp - 0.1) * 0.2
+    elif final_temp > 2.5:
+        final_temp = 2.5 + (final_temp - 2.5) * 0.1
+    params['temperature'] = final_temp
+    return params
+
+
 def adjust_generation_params(base: dict, internal_state: dict) -> dict:
-    """
-    Естественное отображение внутреннего состояния на параметры генерации.
-    
-    Как у человека:
-    - В хорошем настроении (высокая valence) -> более развернутые, творческие ответы
-    - При любопытстве (высокая curiosity) -> более исследовательские, разнообразные ответы  
-    - При возбуждении (высокий arousal) -> более энергичные, эмоциональные ответы
-    - При дофаминовом всплеске -> кратковременный творческий подъем
-    
-    БЕЗ искусственных ограничений!
-    """
+    """Dispatch to V1 or V2 based on ONT_GEN_MAPPING_V2 flag (T-P2-023)."""
+    params = dict(base)
+    if not internal_state:
+        return params
+    # Check mapping version flag
+    try:
+        use_v2 = bool(getattr(_cfg, 'ONT_GEN_MAPPING_V2', False))
+    except Exception:
+        use_v2 = False
+    if use_v2:
+        return map_state_v2(base, internal_state)
+    else:
+        return map_state_v1(base, internal_state)
+
+
+def _adjust_generation_params_legacy(base: dict, internal_state: dict) -> dict:
+    """Legacy full implementation (kept for reference)."""
     params = dict(base)
     if not internal_state:
         return params

@@ -5,14 +5,13 @@ import sys
 import os
 from pathlib import Path
 
-# Add src to path
-ROOT = Path(__file__).parent
-SRC_PATH = ROOT / "src"
-sys.path.insert(0, str(SRC_PATH))
+# Add project root to path
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
 
 def test_memory_basic():
     """Базовый тест памяти"""
-    from core.memory import Memory
+    from src.core.memory import Memory
     
     print("Инициализация памяти...")
     memory = Memory()

@@ -8,8 +8,14 @@
 import sys
 import os
 import random
+import pytest
 
 from src.core.core import OntogenSystem
+
+@pytest.fixture
+def core():
+    """Fixture для создания экземпляра OntogenSystem"""
+    return OntogenSystem()
 
 def test_safe_mode_environment_consistency(core):
     """Тест проверки консистентности окружения в safe_mode"""

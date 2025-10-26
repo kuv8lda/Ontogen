@@ -80,7 +80,20 @@ rolling_df.to_csv(rolling_out, index=False)
 _log.info('tuning.aggregate.rolling_csv.saved', path=rolling_out, rows=len(rolling_df))
 
 # Simple aggregation: mean arousal at final step (step max) per grid cell
-final = long.groupby(['surprise_divisor','surprise_gain','novelty_gain','valence_gain']).agg({'arousal':'mean','curiosity':'mean'}).reset_index()
+# Include new parameters if present (T-P2-024)
+agg_cols = ['surprise_divisor','surprise_gain','novelty_gain','valence_gain']
+if 'semantic_alpha' in long.columns:
+    agg_cols.append('semantic_alpha')
+if 'emotion_decay_fast' in long.columns:
+    agg_cols.append('emotion_decay_fast')
+if 'mood_decay_slow' in long.columns:
+    agg_cols.append('mood_decay_slow')
+if 'trust_sat_cap' in long.columns:
+    agg_cols.append('trust_sat_cap')
+if 'valence_sat_cap' in long.columns:
+    agg_cols.append('valence_sat_cap')
+
+final = long.groupby(agg_cols).agg({'arousal':'mean','curiosity':'mean','trust':'mean','valence':'mean'}).reset_index()
 
 # interactive heatmap: surprise_divisor x surprise_gain -> arousal
 try:
@@ -88,6 +101,17 @@ try:
     out_html = os.path.join(OUT_DIR, 'aggregate_arousal_heatmap.html')
     fig.write_html(out_html, include_plotlyjs='cdn')
     _log.info('tuning.aggregate.heatmap.html_saved', path=out_html)
+    
+    # Additional plots for new parameters (T-P2-024)
+    if 'semantic_alpha' in final.columns:
+        fig_alpha = px.scatter(final, x='semantic_alpha', y='curiosity', color='arousal', 
+                              title='Semantic Alpha vs Curiosity')
+        fig_alpha.write_html(os.path.join(OUT_DIR, 'aggregate_semantic_alpha.html'), include_plotlyjs='cdn')
+    
+    if 'trust_sat_cap' in final.columns and 'trust' in final.columns:
+        fig_trust = px.scatter(final, x='trust_sat_cap', y='trust', color='arousal',
+                              title='Trust Saturation Cap vs Final Trust')
+        fig_trust.write_html(os.path.join(OUT_DIR, 'aggregate_trust_cap.html'), include_plotlyjs='cdn')
     # Scatter novelty vs curiosity (mean per grid cell)
     try:
         scatter = px.scatter(final, x='novelty_gain', y='curiosity', color='arousal', size='surprise_gain', title='Novelty gain vs curiosity (mean)')

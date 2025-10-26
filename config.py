@@ -221,6 +221,8 @@ NOVELTY_CURIOSITY_GAIN = float(os.getenv('ONT_NOVELTY_CURIOSITY_GAIN', '0.1'))
 
 # Toggle for non-linear generation parameter adjustment (adjust_generation_params). 1=enabled (default).
 GENPARAMS_NONLINEAR = os.getenv('ONT_GENPARAMS_NONLINEAR', '1') in ('1','true','True')
+# Mapping version: V1 (linear) or V2 (non-linear sigmoid). Default V2.
+ONT_GEN_MAPPING_V2 = os.getenv('ONT_GEN_MAPPING_V2', '1') in ('1','true','True')
 
 # --- Resource guard for semantic model loading ---
 # If enabled, semantic index build will first check available RAM against thresholds.
@@ -248,6 +250,18 @@ VALENCE_GAIN = float(os.getenv('ONT_VALENCE_GAIN', '0.04'))
 TRUST_DECAY = float(os.getenv('ONT_TRUST_DECAY', '0.995'))
 VALENCE_DECAY = float(os.getenv('ONT_VALENCE_DECAY', '0.995'))
 TRUST_VALENCE_BUFFER_LOG_EVERY = int(os.getenv('ONT_TRUST_VALENCE_BUFFER_LOG_EVERY', '100'))
+
+# --- Saturation & Soft Caps (T-P2-021) ---
+TRUST_SAT_CAP = float(os.getenv('ONT_TRUST_SAT_CAP', '0.95'))
+VALENCE_SAT_CAP = float(os.getenv('ONT_VALENCE_SAT_CAP', '0.95'))
+
+# --- Intrinsic Reward Weights (T-P2-026) ---
+IR_WEIGHT_NOVELTY = float(os.getenv('ONT_IR_WEIGHT_NOVELTY', '0.4'))
+IR_WEIGHT_SURPRISE = float(os.getenv('ONT_IR_WEIGHT_SURPRISE', '0.3'))
+IR_WEIGHT_PRED_ERR = float(os.getenv('ONT_IR_WEIGHT_PRED_ERR', '0.3'))
+
+# --- Mapping V1 vs V2 (T-P2-023) ---
+# Already defined above as ONT_GEN_MAPPING_V2
 
 # --- TF-IDF deferred / sentiment latency instrumentation (added P0 stability) ---
 # Логировать каждые N накопленных deferred событий (size/timeout) перестройки TF-IDF (0=выкл)

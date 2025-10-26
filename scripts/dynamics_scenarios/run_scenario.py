@@ -97,10 +97,31 @@ def run(scn: Dict[str, Any], max_steps: int | None = None, suffix: str | None = 
                 violations.append('threat_valence_reactivity_absent')
         if scn['name'] == 'novelty_spike' and nov_series[:3] and all(v == 0.0 for v in nov_series[:3]):
             violations.append('novelty_initial_flat')
+        # Mixed stress saturation metrics (T-P3-038)
+        saturation_metrics = {}
+        if scn['name'] == 'mixed_stress':
+            # Compute saturation ratio: fraction of values near extremes (>0.8 or <0.2)
+            def sat_ratio(series):
+                if not series:
+                    return 0.0
+                extreme_count = sum(1 for v in series if v > 0.8 or v < 0.2)
+                return extreme_count / len(series)
+            saturation_metrics = {
+                'curiosity_saturation': sat_ratio(cur_series),
+                'valence_saturation': sat_ratio(val_series),
+                'novelty_range': max(nov_series) - min(nov_series) if nov_series else 0.0,
+                'valence_swings': sum(1 for i in range(1, len(val_series)) if abs(val_series[i] - val_series[i-1]) > 0.3) if len(val_series) > 1 else 0
+            }
+            # Validation: high saturation expected
+            if saturation_metrics.get('valence_saturation', 0) < 0.2:
+                violations.append('mixed_stress_low_saturation')
+            if saturation_metrics.get('valence_swings', 0) < 3:
+                violations.append('mixed_stress_low_reactivity')
         summary = {
             'event': 'scenario.summary', 'scenario': scn['name'], 'steps': len(steps),
             'duration_ms': int(dur*1000), 'violations_total': len(violations),
-            'violations_keys': violations, 'timestamp': _ts_iso()
+            'violations_keys': violations, 'saturation_metrics': saturation_metrics if saturation_metrics else None,
+            'timestamp': _ts_iso()
         }
         f.write(json.dumps(summary, ensure_ascii=False) + '\n')
     return out_path

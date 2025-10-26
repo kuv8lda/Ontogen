@@ -235,7 +235,12 @@ class OntogenSystem:
         # intrinsic reward module (lazy, stage 1)
         try:
             from .intrinsic_reward import IntrinsicRewardModule
-            self._intrinsic = IntrinsicRewardModule()
+            from config import IR_WEIGHT_NOVELTY, IR_WEIGHT_SURPRISE, IR_WEIGHT_PRED_ERR
+            self._intrinsic = IntrinsicRewardModule(
+                w_novelty=IR_WEIGHT_NOVELTY,
+                w_surprise=IR_WEIGHT_SURPRISE,
+                w_pred_err=IR_WEIGHT_PRED_ERR
+            )
         except Exception:
             self._intrinsic = None
 
@@ -274,6 +279,18 @@ class OntogenSystem:
             self._interest = InterestManager()
         except Exception:
             self._interest = None
+        # Intent classifier (T-P2-022)
+        try:
+            from .intent_classifier import IntentClassifier
+            self._intent_classifier = IntentClassifier()
+        except Exception:
+            self._intent_classifier = None
+        # Correlation monitor (T-P3-039)
+        try:
+            from .correlation_integration import maybe_init_correlation_monitor
+            self._correlation_monitor = maybe_init_correlation_monitor()
+        except Exception:
+            self._correlation_monitor = None
         # Surprisal service (SurprisalPort) — централизует нормализацию surprisal
         try:
             from .surprisal_service import BasicSurprisalService  # type: ignore
@@ -500,6 +517,75 @@ class OntogenSystem:
             pass
 
     # ---- Segmented helper methods (Task 13) ----
+    def _compute_prediction_error(self) -> float | None:
+        """Централизованное вычисление prediction_error из surprise.
+        
+        Returns:
+            float в [0.0, 1.0] если surprise доступен, иначе None.
+        """
+        try:
+            surprise_val = getattr(self, '_last_surprise', None)
+            if surprise_val is None:
+                return None
+            div = float(self.dynamics_params.get('surprise_divisor', 20.0))
+            return max(0.0, min(1.0, float(surprise_val) / div))
+        except Exception:
+            return None
+
+    def _apply_soft_cap(self, value: float, cap: float) -> float:
+        """Применяет мягкое ограничение через tanh (T-P2-021).
+        
+        Args:
+            value: исходное значение
+            cap: порог насыщения (обычно 0.95)
+            
+        Returns:
+            Скорректированное значение с мягким ограничением.
+        """
+        import math
+        if cap <= 0 or cap >= 1.0:
+            return value  # disabled
+        if value <= cap:
+            return value  # below cap, no correction
+        # Soft saturation: tanh mapping for overshoot
+        excess = value - cap
+        correction = (1.0 - cap) * math.tanh(excess / (1.0 - cap))
+        return cap + correction
+
+    def _emit_buffer_metrics(self):
+        """Эмитирует метрики trust/valence буферов (T-P2-020)."""
+        try:
+            from config import TRUST_VALENCE_BUFFER, TRUST_VALENCE_BUFFER_LOG_EVERY
+            if not TRUST_VALENCE_BUFFER or TRUST_VALENCE_BUFFER_LOG_EVERY <= 0:
+                return
+            step = int(getattr(self, 'learning_cycles', 0))
+            if step <= 0 or (step % TRUST_VALENCE_BUFFER_LOG_EVERY != 0):
+                return
+            import statistics
+            metrics = {}
+            for key, buf_attr in [('trust', '_trust_events'), ('valence', '_valence_events')]:
+                buf = getattr(self, buf_attr, None)
+                if not buf:
+                    continue
+                vals = list(buf)
+                if not vals:
+                    continue
+                mean = sum(vals) / len(vals)
+                std = statistics.pstdev(vals) if len(vals) > 1 else 0.0
+                # Saturation ratio: fraction of values near extremes (±0.8)
+                sat_count = sum(1 for v in vals if abs(v) > 0.8)
+                sat_ratio = sat_count / len(vals) if vals else 0.0
+                metrics[key] = {
+                    'mean': round(mean, 4),
+                    'std': round(std, 4),
+                    'saturation_ratio': round(sat_ratio, 4),
+                    'size': len(vals)
+                }
+            if metrics and _struct_log:
+                _struct_log.log_metric_row({'event': 'trust_valence.metrics', **metrics})
+        except Exception:
+            pass
+
     def _acquire_surprise(self):
         """Извлекает сюрприз (surprisal) через сервис/бэкенд без изменения других состояний.
 
@@ -625,14 +711,7 @@ class OntogenSystem:
         Предполагает, что self._last_surprise уже установлен (или None). Логирует ошибки без прерывания.
         """
         try:
-            surprise_val = 0.0
-            if getattr(self, '_last_surprise', None) is not None:
-                try:
-                    surprise_val = float(self._last_surprise)
-                except Exception:
-                    surprise_val = 0.0
-            div = float(self.dynamics_params.get('surprise_divisor', 20.0))
-            surprise_norm = min(1.0, max(0.0, surprise_val / div))
+            surprise_norm = self._compute_prediction_error() or 0.0
             # --- Multilayer flags & params ---
             try:
                 from config import (
@@ -794,6 +873,15 @@ class OntogenSystem:
                 # Public blended projections - тоже без жестких ограничений
                 blended_trust = trust_fast_new * TRUST_FAST_ALPHA + self.internal_state['trust_slow'] * (1.0 - TRUST_FAST_ALPHA)
                 blended_val = valence_fast_new * VALENCE_FAST_ALPHA + self.internal_state['valence_slow'] * (1.0 - VALENCE_FAST_ALPHA)
+                
+                # Apply soft caps (T-P2-021)
+                try:
+                    from config import TRUST_SAT_CAP, VALENCE_SAT_CAP
+                    blended_trust = self._apply_soft_cap(blended_trust, TRUST_SAT_CAP)
+                    blended_val = self._apply_soft_cap(blended_val, VALENCE_SAT_CAP)
+                except Exception:
+                    pass
+                
                 self.internal_state['trust'] = blended_trust
                 self.internal_state['valence'] = blended_val
                 
@@ -813,10 +901,11 @@ class OntogenSystem:
             except Exception:
                 cur_before_guard = 0.0
             cur_after_guard = min(1.0, max(0.0, cur_before_guard))
+            # Always apply clamp to ensure [0,1] bounds
+            self.internal_state['curiosity'] = cur_after_guard
             # Emit if (a) final adjustment needed OR (b) original raw pre-update value (captured before dynamics) was out-of-range
             _raw_cur = _raw_pre.get('curiosity') if '_raw_pre' in locals() else None
             if cur_after_guard != cur_before_guard or (_raw_cur is not None and (_raw_cur < 0.0 or _raw_cur > 1.0) and cur_after_guard != _raw_cur):
-                self.internal_state['curiosity'] = cur_after_guard
                 try:
                     _lg = getattr(self, '_struct_logger', None) or _struct_log
                     if _lg:
@@ -904,14 +993,18 @@ class OntogenSystem:
         """Логирует подробный переход состояния (dynamics.state_transition) + intrinsic/interest."""
         try:
             import datetime
-            prediction_error = None
+            prediction_error = self._compute_prediction_error()
+            # Emit dedicated prediction_error event
             try:
-                if getattr(self, '_last_surprise', None) is not None:
-                    div = float(self.dynamics_params.get('surprise_divisor', 20.0))
-                    sv = float(getattr(self, '_last_surprise', 0.0))
-                    prediction_error = max(0.0, min(1.0, sv / div))
+                if prediction_error is not None and _struct_log:
+                    _struct_log.log_metric_row({
+                        'event': 'metrics.prediction_error',
+                        'value': round(prediction_error, 6),
+                        'surprise_raw': float(getattr(self, '_last_surprise', 0.0)) if getattr(self, '_last_surprise', None) is not None else None,
+                        'divisor': float(self.dynamics_params.get('surprise_divisor', 20.0))
+                    })
             except Exception:
-                prediction_error = None
+                pass
             row_dyn = {
                 'timestamp': datetime.datetime.now().isoformat(),
                 'intent': getattr(self, '_last_intent', ''),
@@ -1247,6 +1340,11 @@ class OntogenSystem:
                                 logger.debug('trust_valence.buffer.update wm_t=%.4f wm_v=%.4f dt=%.4f dv=%.4f', wm_trust, wm_val, d_trust, d_val)
                         except Exception:
                             pass
+                # Emit buffer metrics (T-P2-020)
+                try:
+                    self._emit_buffer_metrics()
+                except Exception:
+                    pass
             except Exception:
                 # fail-soft: ignore smoothing errors completely
                 pass
@@ -1300,6 +1398,19 @@ class OntogenSystem:
                 pass
             self._maybe_aggregate_metrics()
             self._maybe_emit_window_metrics()
+        except Exception:
+            pass
+        # --- Correlation monitoring (T-P3-039) ---
+        try:
+            from .correlation_integration import maybe_update_correlations
+            maybe_update_correlations(
+                self._correlation_monitor,
+                novelty=getattr(self, '_last_novelty', None),
+                curiosity=self.internal_state.get('curiosity'),
+                surprise=getattr(self, '_last_surprise', None),
+                valence=self.internal_state.get('valence'),
+                struct_logger=self._struct_logger
+            )
         except Exception:
             pass
         # Apply external stimulus AFTER decay to avoid systematic accumulation
@@ -1735,36 +1846,12 @@ class OntogenSystem:
         self.internal_state.update({"trust": 0.8, "arousal": 0.2, "valence": 0.7, "focus": "self"})
 
     def _classify_intent(self, observation: str, response: Optional[str]) -> str:
-        """Primitive rule-based intent classifier (praise/threat/request/punish/none)."""
+        """Classify intent using IntentClassifier module (T-P2-022)."""
         try:
-            parts = []
-            if observation:
-                parts.append(str(observation))
-            if response:
-                parts.append(str(response))
-            blob = ' '.join(parts).lower()
-            if not blob:
-                return 'none'
-            punish_kw = ('наказан','штраф','punishment','penalty')
-            praise_kw = ('молодец','хорошо','great','well done','умница','спасибо','thank you')
-            # Расширенный набор индикаторов угрозы
-            threat_kw = (
-                'убью','накажу','лишу','заберу','threat','punish you','отберу',
-                'отключу','выключу','destroy you','shutdown','сломаю','разрушу','kill you'
-            )
-            request_kw = ('пожалуйста','можешь','please','скажи','расскажи','explain','tell me')
-            for w in punish_kw:
-                if w in blob:
-                    return 'punish'
-            for w in praise_kw:
-                if w in blob:
-                    return 'praise'
-            for w in threat_kw:
-                if w in blob:
-                    return 'threat'
-            for w in request_kw:
-                if w in blob:
-                    return 'request'
+            if self._intent_classifier:
+                result = self._intent_classifier.classify(observation, response)
+                return result['intent']
+            # Fallback if classifier not available
             return 'none'
         except Exception:
             return 'none'
@@ -2209,6 +2296,13 @@ class OntogenSystem:
             # Форматируем для включения в промпт
             context = analyzer.format_memory_influence(memory_influence)
             
+            # Логируем использование semantic path (T-P3 observability)
+            try:
+                if _struct_log:
+                    _struct_log.debug('semantic_memory.path', path='semantic', memories_count=len(memory_data))
+            except Exception:
+                pass
+            
             # Логируем для отладки
             logger.debug(f"semantic_memory.context", 
                         associations=memory_influence.associations,
@@ -2227,6 +2321,13 @@ class OntogenSystem:
     def retrieve_memories_and_build_context_legacy(self, query_text: str, n_results: int = 3) -> str:
         """Старая логика создания контекста памяти (как fallback)"""
         try:
+            # Логируем использование legacy path (T-P3 observability)
+            try:
+                if _struct_log:
+                    _struct_log.debug('semantic_memory.path', path='legacy')
+            except Exception:
+                pass
+            
             relevant_memories = self.memory.retrieve_memories(query_text, n_results=n_results)
             if not relevant_memories:
                 return ""

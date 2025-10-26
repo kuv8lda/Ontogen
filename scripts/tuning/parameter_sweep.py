@@ -124,18 +124,19 @@ surprise_divisors, surprise_gains, novelty_gains, valence_gains = build_grids(de
 
 # record start time
 _start = time.time()
-extra_param_sets = [(None, None, None)]  # (semantic_alpha, emotion_decay_fast, mood_decay_slow)
+# Extended parameter sets (T-P2-024): semantic_alpha, emotion_decay_fast, mood_decay_slow, trust_sat_cap, valence_sat_cap
+extra_param_sets = [(None, None, None, None, None)]
 if args.include_thresholds:
     extra_param_sets = [
-        (0.2, 0.05, 0.005),
-        (0.35, 0.08, 0.008),
-        (0.5, 0.1, 0.01),
+        (0.3, 0.05, 0.005, 0.90, 0.90),
+        (0.5, 0.08, 0.008, 0.95, 0.95),
+        (0.7, 0.1, 0.01, 0.98, 0.98),
     ]
 
 if args.mapping_v2:
     os.environ['ONT_GEN_MAPPING_V2'] = '1'
 
-for div, sg, ng, vg, (sem_alpha, emo_decay, mood_decay) in product(surprise_divisors, surprise_gains, novelty_gains, valence_gains, extra_param_sets):
+for div, sg, ng, vg, (sem_alpha, emo_decay, mood_decay, trust_cap, val_cap) in product(surprise_divisors, surprise_gains, novelty_gains, valence_gains, extra_param_sets):
     params = {
         'surprise_divisor': div,
         'surprise_arousal_gain': sg,
@@ -146,6 +147,14 @@ for div, sg, ng, vg, (sem_alpha, emo_decay, mood_decay) in product(surprise_divi
     }
     if sem_alpha is not None:
         params['semantic_novelty_alpha'] = sem_alpha
+    if emo_decay is not None:
+        os.environ['EMOTION_DECAY_FAST'] = str(emo_decay)
+    if mood_decay is not None:
+        os.environ['MOOD_DECAY_SLOW'] = str(mood_decay)
+    if trust_cap is not None:
+        os.environ['TRUST_SAT_CAP'] = str(trust_cap)
+    if val_cap is not None:
+        os.environ['VALENCE_SAT_CAP'] = str(val_cap)
     sys = OntogenSystem()
     # Override with dummy brain/memory to ensure lightweight behavior
     sys.brain = DummyBrain()
@@ -209,6 +218,8 @@ for div, sg, ng, vg, (sem_alpha, emo_decay, mood_decay) in product(surprise_divi
         'semantic_alpha': sem_alpha,
         'emotion_decay_fast': emo_decay,
         'mood_decay_slow': mood_decay,
+        'trust_sat_cap': trust_cap,
+        'valence_sat_cap': val_cap,
         'arousal_before': before.get('arousal', ''),
         'arousal_after': after.get('arousal', ''),
         'curiosity_before': before.get('curiosity', ''),
