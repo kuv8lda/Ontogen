@@ -14,7 +14,7 @@ git commit -m "%desc%"
 git format-patch origin/main --stdout > предложение_%date:~-4%%date:~3,2%%date:~0,2%.patch
 
 :: Открываем GitHub Issues в браузере
-start https://gitlab.com/kuv8lda/studentco/issues/new
+start https://gitlab.com/kuv8lda/Ontogen/issues/new
 
 echo Патч-файл создан: предложение_%date:~-4%%date:~3,2%%date:~0,2%.patch
 echo Загрузите его на странице GitHub Issues.
