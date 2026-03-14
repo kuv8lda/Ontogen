@@ -149,12 +149,12 @@ class OntogenSystem:
         emb_provider = None
         if HashEmbeddingProvider is not None:
             try:
-                emb_provider = HashEmbeddingProvider(size=32)
+                emb_provider = HashEmbeddingProvider(size=384)
                 # Проверяем, что провайдер действительно работает
                 test_embedding = emb_provider.embed("тест")
-                if not test_embedding or len(test_embedding) != 32:
-                    raise ValueError(f"HashEmbeddingProvider returned invalid embedding: length={len(test_embedding) if test_embedding else 0}, expected=32")
-                logger.info("HashEmbeddingProvider successfully initialized with dimension=32")
+                if not test_embedding or len(test_embedding) != 384:
+                    raise ValueError(f"HashEmbeddingProvider returned invalid embedding: length={len(test_embedding) if test_embedding else 0}, expected=384")
+                logger.info("HashEmbeddingProvider successfully initialized with dimension=384")
             except Exception as e:
                 logger.error("Failed to initialize HashEmbeddingProvider: %s", e)
                 raise RuntimeError(f"Critical error: Cannot initialize HashEmbeddingProvider. Memory search will not work without embeddings. Error: {e}")
@@ -192,6 +192,8 @@ class OntogenSystem:
             "focus": "caretaker",  # Фокус внимания (caretaker, self, environment)
             "curiosity": 0.5,  # Склонность к исследованию
             "mood": 0.5,  # долгосрочная база настроения
+            "creative_drive": 0.5,  # T-P4-046: склонность к спонтанному творчеству (0..1)
+            "creative_impulse_cooldown": 0,  # T-P4-046: кулдаун между творческими импульсами (шаги)
         }
         self.internal_state.update({k: v for k, v in base_state_defaults.items() if k not in self.internal_state})
         # Unified Metrics Emitter (T-P1-010)
@@ -291,12 +293,61 @@ class OntogenSystem:
             self._correlation_monitor = maybe_init_correlation_monitor()
         except Exception:
             self._correlation_monitor = None
+        # Internal World (T-P4-049)
+        try:
+            from config import INTERNAL_WORLD_ENABLE, INTERNAL_WORLD_PCA_FIX_AT, INTERNAL_WORLD_WINDOW_BASE_RADIUS, INTERNAL_WORLD_EMERGENT_HEIGHT
+            if INTERNAL_WORLD_ENABLE:
+                from .internal_world import TrajectoryTracker, SemanticWindow
+                self.internal_world = TrajectoryTracker(
+                    pca_fix_at=INTERNAL_WORLD_PCA_FIX_AT,
+                    enable_emergent_height=INTERNAL_WORLD_EMERGENT_HEIGHT
+                )
+                self.semantic_window = SemanticWindow(base_radius=INTERNAL_WORLD_WINDOW_BASE_RADIUS)
+            else:
+                self.internal_world = None
+                self.semantic_window = None
+        except Exception:
+            self.internal_world = None
+            self.semantic_window = None
+        # Phase 5 Components (T-P5-057)
+        try:
+            from config import REALITY_MANAGER_ENABLE, SMOOTH_WINDOW_ENABLE, CLIMATE_GENERATOR_ENABLE
+            if REALITY_MANAGER_ENABLE:
+                from .reality_manager import RealityManager
+                self.reality_manager = RealityManager()
+            else:
+                self.reality_manager = None
+            if SMOOTH_WINDOW_ENABLE:
+                from .smooth_window import SmoothWindowManager
+                self.smooth_window_manager = SmoothWindowManager()
+            else:
+                self.smooth_window_manager = None
+            if CLIMATE_GENERATOR_ENABLE:
+                from .climate_generator import ClimateGenerator
+                self.climate_generator = ClimateGenerator()
+            else:
+                self.climate_generator = None
+        except Exception:
+            self.reality_manager = None
+            self.smooth_window_manager = None
+            self.climate_generator = None
         # Surprisal service (SurprisalPort) — централизует нормализацию surprisal
         try:
             from .surprisal_service import BasicSurprisalService  # type: ignore
             self._surprisal_service = BasicSurprisalService()
         except Exception:
             self._surprisal_service = None
+        # Memory Coordinator (T-MEMORY-005) — синхронизация 3 систем памяти
+        try:
+            from .memory_coordinator import MemoryCoordinator
+            self._memory_coordinator = MemoryCoordinator(
+                brain=self.brain,
+                memory=self.memory,
+                internal_world=getattr(self, 'internal_world', None),
+                struct_logger=self._struct_logger if hasattr(self, '_struct_logger') else None
+            )
+        except Exception:
+            self._memory_coordinator = None
         # SentimentAnalyzer (вынесенная логика sentiment + latency + skips)
         try:
             from .sentiment_analyzer import SentimentAnalyzer
@@ -739,32 +790,59 @@ class OntogenSystem:
             VALENCE_SLOW_DECAY = _clamp01(float(VALENCE_SLOW_DECAY))  # type: ignore
             CURIOSITY_DECAY = _clamp01(float(CURIOSITY_DECAY))  # type: ignore
 
-            # Arousal (apply decay first for consistency)
+            # Arousal: применяем decay ЗДЕСЬ (T-MEMORY-004 fix)
             old_arousal = float(self.internal_state.get('arousal', 0.3))
+            # DEBUG: Log what we read from internal_state
+            if _struct_log:
+                try:
+                    _struct_log.debug('arousal.dynamics_read', read_from_state=old_arousal)
+                except Exception:
+                    pass
+            
+            # Применяем decay
             try:
-                from config import EMOTION_DECAY_FAST as _AR_DECAY
+                from config import EMOTION_DECAY_FAST
+                decayed_arousal = old_arousal * float(EMOTION_DECAY_FAST)
+                if _struct_log:
+                    try:
+                        _struct_log.debug('arousal.decay', old=old_arousal, decay_factor=float(EMOTION_DECAY_FAST), new_raw=decayed_arousal)
+                    except Exception:
+                        pass
             except Exception:
-                _AR_DECAY = 0.95
-            if 0.0 < _AR_DECAY < 1.0:
-                old_arousal *= _AR_DECAY
-            self.internal_state['arousal'] = old_arousal
+                decayed_arousal = old_arousal * 0.98
+            
+            # Добавляем surprise влияние
             ar_gain = float(self.dynamics_params.get('surprise_arousal_gain', 0.15))
             ar_delta = surprise_norm * ar_gain
-            if old_arousal > 0.8:
+            
+            # ИСПРАВЛЕНИЕ: Добавляем влияние novelty на arousal
+            # Высокая новизна = возбуждение
+            if novelty_score > 0.7:
+                ar_delta += (novelty_score - 0.7) * 0.2
+            
+            # Уменьшаем влияние при высоком arousal
+            if decayed_arousal > 0.8:
                 ar_delta *= 0.4
-            # Curiosity (decay + components)
-            old_curiosity = float(self.internal_state.get('curiosity', 0.5))
-            if 0.0 < CURIOSITY_DECAY < 1.0:
-                old_curiosity *= CURIOSITY_DECAY
-            self.internal_state['curiosity'] = old_curiosity
-            valence = float(self.internal_state.get('valence', 0.5))
+            
+            # Итоговое значение = decay + surprise + novelty
+            old_arousal = decayed_arousal
+            # Curiosity (естественная двунаправленная динамика)
+            old_curiosity = float(before_state.get('curiosity', 0.5))
+            valence = float(before_state.get('valence', 0.5))
             novelty_gain = float(self.dynamics_params.get('novelty_curiosity_gain', 0.12))
             valence_gain = float(self.dynamics_params.get('valence_curiosity_gain', 0.05))
             prediction_error_gain = float(self.dynamics_params.get('prediction_error_curiosity_gain', 0.10))
-            novelty_infl = float(novelty_score) * novelty_gain
-            valence_infl = (1.0 - valence) * valence_gain
+            
+            # Двунаправленное влияние: новизна и valence
+            novelty_infl = (float(novelty_score) - 0.5) * novelty_gain * 2
+            valence_infl = (0.5 - valence) * valence_gain * 2  # высокий valence → низкая curiosity
             prediction_error_infl = surprise_norm * prediction_error_gain
             curiosity_delta = novelty_infl + valence_infl + prediction_error_infl
+            if _struct_log:
+                try:
+                    _struct_log.debug('curiosity.delta', old=old_curiosity, novelty_infl=novelty_infl, valence_infl=valence_infl, pred_err_infl=prediction_error_infl, total_delta=curiosity_delta)
+                except Exception:
+                    pass
             # --- Capture raw pre-update externally visible values for clamp event fidelity ---
             _raw_pre = {}
             for _k in ('trust','valence','curiosity'):
@@ -828,22 +906,47 @@ class OntogenSystem:
             }
             import random as _rnd
             jitter = lambda: (_rnd.random() - 0.5) * 0.02
-            # Естественное применение дельт без жестких ограничений
+            # Естественное применение дельт с мягкими границами (T-NATURAL-001)
+            try:
+                from .emotional_bounds import soft_bound
+            except Exception:
+                def soft_bound(v, **kwargs):
+                    return max(0.0, min(1.0, v))
+            
             def _apply_natural(old, delta, key):
-                # Ограничиваем только скорость изменения, НЕ диапазон значений
                 step = max(-max_steps[key], min(max_steps[key], delta))
-                new_val = old + step + jitter()
-                
-                # Вместо жесткого обрезания используем мягкое сжатие для экстремальных значений
-                # Это позволяет эмоциям быть интенсивными, но предотвращает численные проблемы
-                if new_val < -0.5:  # экстремально низкие значения
-                    new_val = -0.5 + (new_val + 0.5) * 0.1  # мягкое сжатие
-                elif new_val > 1.5:  # экстремально высокие значения  
-                    new_val = 1.5 + (new_val - 1.5) * 0.1  # мягкое сжатие
-                    
+                if key == 'arousal':
+                    new_val = old + step
+                    # DEBUG: Log arousal before soft_bound
+                    if _struct_log:
+                        try:
+                            _struct_log.debug('arousal.before_bound', old=old, delta=delta, step=step, new_val_raw=new_val)
+                        except Exception:
+                            pass
+                    # ИСПРАВЛЕНИЕ: применяем soft_bound только если значение НИЖЕ минимума
+                    # Иначе просто клампим к [0, 1]
+                    if new_val < 0.15:
+                        new_val = soft_bound(new_val)  # T-MEMORY-004: min_asymptote=0.15
+                    else:
+                        new_val = max(0.0, min(1.0, new_val))  # Обычный clamp
+                    # DEBUG: Log arousal after soft_bound
+                    if _struct_log:
+                        try:
+                            _struct_log.debug('arousal.after_bound', new_val_bounded=new_val)
+                        except Exception:
+                            pass
+                else:
+                    new_val = old + step + jitter()
+                    new_val = soft_bound(new_val)
                 self.internal_state[key] = new_val
+                # DEBUG: Verify saved for arousal
+                if key == 'arousal' and _struct_log:
+                    try:
+                        _struct_log.debug('arousal.dynamics_saved', key=key, saved_value=self.internal_state[key])
+                    except Exception:
+                        pass
                 
-            _apply_natural(old_arousal, ar_delta, 'arousal')
+            _apply_natural(old_arousal, ar_delta, 'arousal')  # Базовый тонус
             _apply_natural(old_curiosity, curiosity_delta, 'curiosity')
             # Update fast layers (or legacy single layer)
             _apply_natural(trust_fast, trust_delta_fast, 'trust_fast' if _MLD else 'trust')
@@ -1029,7 +1132,7 @@ class OntogenSystem:
                     except Exception:
                         pass
                     if ir.get('reward', 0.0) > 0.0:
-                        self.internal_state['curiosity'] = self.internal_state.get('curiosity', 0.5) + min(0.03, ir['reward'] * 0.2)
+                        # curiosity изменяется в _apply_dynamics
                         self.internal_state['valence'] = self.internal_state.get('valence', 0.5) + min(0.02, ir['reward'] * 0.15)
                         row_dyn['state_after'] = dict(self.internal_state)
             except Exception:
@@ -1048,7 +1151,7 @@ class OntogenSystem:
                     row_dyn['coverage'] = info.get('coverage', '')
                     if info.get('question'):
                         row_dyn['auto_question'] = info['question']
-                        self.internal_state['curiosity'] = self.internal_state.get('curiosity', 0.5) + 0.02
+                        # curiosity изменяется в _apply_dynamics
                         try:
                             self._last_auto_question = info['question']
                         except Exception:
@@ -1067,6 +1170,9 @@ class OntogenSystem:
         
     def _update_internal_state(self, observation, response, result):
         """Очень простой метод обновления внутреннего состояния."""
+        # КРИТИЧНО: Создаём before snapshot В САМОМ НАЧАЛЕ до ЛЮБЫХ изменений
+        before = dict(self.internal_state)
+        
         _em = getattr(self, '_metrics_emitter', None)
         _before_snapshot = None
         if _em is not None:
@@ -1197,20 +1303,20 @@ class OntogenSystem:
             trust = float(self.internal_state.get('trust', 0.5))
             valence = float(self.internal_state.get('valence', 0.5))
             curiosity = float(self.internal_state.get('curiosity', 0.5))
+            # ИСПРАВЛЕНИЕ: praise ДОЛЖЕН ПОВЫШАТЬ trust, а не понижать!
             if intent == 'praise':
-                trust = trust + 0.03
-                valence = valence + 0.04
+                trust = min(1.0, trust + 0.05)  # Повышаем trust
+                valence = min(1.0, valence + 0.06)  # Повышаем valence
             elif intent == 'threat':
                 trust = max(0.0, trust - 0.04)
                 valence = max(0.0, valence - 0.05)
             elif intent == 'request':
-                curiosity = curiosity + 0.02
+                pass  # curiosity изменяется в _apply_dynamics
             elif intent == 'punish':
                 trust = max(0.0, trust - 0.05)
                 valence = max(0.0, valence - 0.04)
             self.internal_state['trust'] = trust
             self.internal_state['valence'] = valence
-            self.internal_state['curiosity'] = curiosity
             try:
                 self._last_intent = intent
             except Exception:
@@ -1350,32 +1456,17 @@ class OntogenSystem:
                 pass
             
         # Постепенное снижение возбуждения (быстрый) и медленное изменение mood
-        before = dict(self.internal_state)
+        # ИСПРАВЛЕНИЕ T-MEMORY-004: НЕ применяем decay здесь, он будет в _apply_dynamics
+        # Это предотвращает двойной decay и падение arousal до 0.001
         try:
-            from config import EMOTION_DECAY_FAST, MOOD_DECAY_SLOW
-            # Естественное затухание возбуждения без искусственного минимума
-            self.internal_state["arousal"] = self.internal_state["arousal"] * float(EMOTION_DECAY_FAST)
+            from config import MOOD_DECAY_SLOW
             # Настроение естественно движется к текущей валентности
             mood = float(self.internal_state.get('mood', 0.5))
             val = float(self.internal_state.get('valence', 0.5))
             self.internal_state['mood'] = mood * float(MOOD_DECAY_SLOW) + val * (1.0 - float(MOOD_DECAY_SLOW))
         except Exception:
-            self.internal_state["arousal"] = self.internal_state["arousal"] * 0.95
             self.internal_state['mood'] = self.internal_state.get('mood', 0.5)
-        # Apply novelty influence: small boost to curiosity
-        try:
-            from config import NOVELTY_CURIOSITY_GAIN as _NCG, MULTILAYER_DECAY_ENABLE as _MLD, DISABLE_SECOND_NOVELTY_GAIN as _DSN
-            if not (_MLD and _DSN):  # сохраняем старое поведение только если не запрещено
-                gain = float(_NCG)
-                if not (0.0 <= gain <= 1.0):
-                    gain = 0.1  # безопасный fallback
-                self.internal_state['curiosity'] = self.internal_state.get('curiosity', 0.5) + (novelty_score * gain)
-        except Exception:
-            try:
-                # Fallback прежнего поведения
-                self.internal_state['curiosity'] = self.internal_state.get('curiosity', 0.5) + (novelty_score * 0.1)
-            except Exception:
-                pass
+        # Novelty influence on curiosity is now handled in _apply_dynamics (bidirectional)
         try:
             self._last_novelty = novelty_score
         except Exception:
@@ -1413,6 +1504,109 @@ class OntogenSystem:
             )
         except Exception:
             pass
+        # --- Creative impulse trigger (T-P4-046) ---
+        try:
+            self._maybe_trigger_creative_impulse()
+        except Exception:
+            pass
+        # --- Internal World point addition (T-P4-049) + Unified Decay ---
+        try:
+            from config import INTERNAL_WORLD_ENABLE
+            if INTERNAL_WORLD_ENABLE and hasattr(self, 'internal_world') and self.internal_world:
+                embedding = getattr(self.memory, '_last_embedding', None)
+                if embedding is not None:
+                    # Передаём emotional_state для EmergentHeight
+                    emotional_state = {
+                        "valence": float(self.internal_state.get('valence', 0.5)),
+                        "arousal": float(self.internal_state.get('arousal', 0.3))
+                    }
+                    # Сохраняем в Memory с internal_state для adaptive threshold
+                    memory_id = self.memory.add_memory(
+                        observation[:100] if observation else "",
+                        metadata={"type": "internal_world", "novelty": novelty_score},
+                        internal_state=self.internal_state
+                    )
+                    # Создаём точку с привязкой к Memory
+                    new_point = self.internal_world.add_point(
+                        topic_text=observation[:100] if observation else "",
+                        embedding=embedding,
+                        metadata={
+                            "novelty": novelty_score, 
+                            "sentiment": sentiment,
+                            "emotional_state": emotional_state,
+                            "memory_id": memory_id
+                        }
+                    )
+                    if new_point and memory_id:
+                        new_point.memory_id = memory_id
+                    
+                    # Update semantic window center (T-P4-049 Phase 3)
+                    if new_point and hasattr(self, 'semantic_window') and self.semantic_window:
+                        self.semantic_window.update_center(new_point)
+                        
+                        # Check for expansion towards boundary
+                        try:
+                            self.semantic_window.maybe_expand_towards_boundary(
+                                trajectory=self.internal_world,
+                                new_point=new_point,
+                                similarity_threshold=0.7,
+                                expansion_rate=0.5
+                            )
+                        except Exception:
+                            pass
+                        
+                        # Check for contraction based on state
+                        try:
+                            current_arousal = float(self.internal_state.get('arousal', 0.3))
+                            current_trust = float(self.internal_state.get('trust', 0.5))
+                            current_intent = getattr(self, '_last_intent', 'none')
+                            
+                            self.semantic_window.maybe_contract_on_state(
+                                arousal=current_arousal,
+                                trust=current_trust,
+                                intent=current_intent
+                            )
+                        except Exception:
+                            pass
+                
+                # Apply unified decay (Internal World + Memory)
+                try:
+                    from config import (
+                        INTERNAL_WORLD_DECAY_ENABLE,
+                        INTERNAL_WORLD_DECAY_EVERY,
+                        INTERNAL_WORLD_DECAY_THRESHOLD,
+                        INTERNAL_WORLD_DECAY_RATE
+                    )
+                    if INTERNAL_WORLD_DECAY_ENABLE:
+                        self.internal_world.maybe_apply_decay(
+                            decay_every=INTERNAL_WORLD_DECAY_EVERY,
+                            decay_threshold=INTERNAL_WORLD_DECAY_THRESHOLD,
+                            decay_rate=INTERNAL_WORLD_DECAY_RATE
+                        )
+                        # Синхронизируем Memory decay
+                        if self.memory.decay_tracker:
+                            for point in self.internal_world.points:
+                                if point.memory_id:
+                                    self.memory.decay_tracker.record_access(point.memory_id)
+                except Exception:
+                    pass
+                # Cleanup forgotten memories (unified threshold)
+                try:
+                    if self.memory.decay_tracker and self.learning_cycles % 100 == 0:
+                        stats = self.memory.cleanup_forgotten_memories(threshold=0.1)
+                        # Remove points with forgotten memories
+                        if stats['forgotten'] > 0:
+                            forgotten_ids = set()
+                            for point in self.internal_world.points:
+                                if point.memory_id and point.accessibility < 0.1:
+                                    retention = self.memory.decay_tracker.calculate_retention(point.memory_id)
+                                    if retention < 0.1:
+                                        forgotten_ids.add(point.point_id)
+                            self.internal_world.points = [p for p in self.internal_world.points if p.point_id not in forgotten_ids]
+                except Exception:
+                    pass
+        except Exception:
+            pass
         # Apply external stimulus AFTER decay to avoid systematic accumulation
         if stimulus_from_caretaker:
             try:
@@ -1445,6 +1639,12 @@ class OntogenSystem:
             pass
         # Dynamics application (segmented)
         try:
+            # DEBUG: Log arousal before calling dynamics
+            if _struct_log:
+                try:
+                    _struct_log.debug('arousal.before_dynamics_call', arousal_in_state=self.internal_state.get('arousal'), arousal_in_before=before.get('arousal'))
+                except Exception:
+                    pass
             _dyn = getattr(self, '_apply_dynamics', None)
             if callable(_dyn):
                 _dyn(novelty_score, sentiment, before)
@@ -1528,15 +1728,59 @@ class OntogenSystem:
             except Exception:
                 pass
 
-    def _clamp_internal_state(self):
-        """Естественная регуляция эмоционального состояния.
-
-        Вместо искусственных ограничений используем естественные механизмы:
-        - Эмоции могут выходить за пределы [0,1] как у живых существ
-        - Естественное затухание экстремальных состояний со временем
-        - Защита только от критических значений (NaN, inf, экстремумы)
+    def _maybe_trigger_creative_impulse(self):
+        """Проверяет условия для спонтанного творческого импульса (T-P4-046).
         
-        Живые существа имеют право на сильные эмоции!
+        Триггер: curiosity > 0.7 AND creative_drive > 0.6 AND cooldown == 0.
+        При срабатывании логирует событие и устанавливает cooldown.
+        """
+        try:
+            curiosity = float(self.internal_state.get('curiosity', 0.0))
+            creative_drive = float(self.internal_state.get('creative_drive', 0.0))
+            cooldown = int(self.internal_state.get('creative_impulse_cooldown', 0))
+            
+            # Декремент cooldown
+            if cooldown > 0:
+                self.internal_state['creative_impulse_cooldown'] = cooldown - 1
+                return
+            
+            # Проверка триггера
+            if curiosity > 0.7 and creative_drive > 0.6:
+                # Триггер сработал
+                try:
+                    from config import CREATIVE_IMPULSE_COOLDOWN_RESET
+                except Exception:
+                    CREATIVE_IMPULSE_COOLDOWN_RESET = 20
+                
+                self.internal_state['creative_impulse_cooldown'] = CREATIVE_IMPULSE_COOLDOWN_RESET
+                
+                # Логирование
+                try:
+                    if _struct_log:
+                        _struct_log.info('creative.impulse.triggered', 
+                                       drive=round(creative_drive, 4),
+                                       curiosity=round(curiosity, 4),
+                                       cooldown_reset=CREATIVE_IMPULSE_COOLDOWN_RESET)
+                    else:
+                        logger.info('creative.impulse.triggered drive=%.4f curiosity=%.4f cooldown_reset=%d',
+                                  creative_drive, curiosity, CREATIVE_IMPULSE_COOLDOWN_RESET)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _clamp_internal_state(self):
+        """Естественная регуляция внутреннего состояния без жёстких границ.
+
+        T-NATURAL-001: Мягкое ограничение вместо жёсткого клампирования.
+        
+        Обеспечивает:
+        - Защиту от NaN и критических значений
+        - Мягкое ограничение через tanh (диапазон ~[-0.3, 1.3])
+        - Логирование экстремальных состояний для мониторинга
+        - КРИТИЧНО: arousal >= 0.05 (базовый тонус)
+        
+        Философия: эмоции не имеют жёстких границ, экстремальные состояния естественны.
         """
         st = self.internal_state
         violations = {}
@@ -1546,6 +1790,15 @@ class OntogenSystem:
             from config import CLAMP_LOG_EVERY as _CLAMP_EVERY
         except Exception:
             _CLAMP_EVERY = 0
+        
+        try:
+            from .emotional_bounds import soft_bound, is_extreme_state
+        except Exception:
+            # Fallback если модуль недоступен
+            def soft_bound(v, **kwargs):
+                return max(0.0, min(1.0, v))
+            def is_extreme_state(v, **kwargs):
+                return v < 0.0 or v > 1.0
             
         for k in ("trust", "arousal", "valence", "curiosity", "mood", "dopamine_spike"):
             try:
@@ -1553,41 +1806,39 @@ class OntogenSystem:
                     v = float(st[k])
                     before_vals[k] = v
                     
-                    # Проверяем только на критические значения
+                    # Проверяем на критические значения
                     if not (v == v):  # NaN check
                         st[k] = 0.5  # нейтральное значение при NaN
                         violations[k] = violations.get(k, 0) + 1
-                    elif abs(v) > 100.0:  # экстремальные значения
-                        # Мягкое ограничение экстремумов, но позволяем широкий диапазон
-                        st[k] = 100.0 if v > 0 else -100.0
-                        violations[k] = violations.get(k, 0) + 1
+                    else:
+                        # Мягкое ограничение через tanh (с min_asymptote для arousal)
+                        if k == 'arousal':
+                            bounded = soft_bound(v)  # T-MEMORY-004: использует дефолтный min_asymptote=0.15
+                        else:
+                            bounded = soft_bound(v)
+                        if is_extreme_state(v):
+                            violations[k] = violations.get(k, 0) + 1
+                        st[k] = bounded
+                        
+
                     
-                    # НЕ ограничиваем диапазоном [0,1]!
-                    # Эмоции могут быть отрицательными и больше 1
-                    
-                    # Естественное затухание экстремальных состояний
-                    if abs(v) > 2.0:
-                        # Экстремальные эмоции естественно затухают
-                        decay_factor = 0.95  # 5% затухание за итерацию
-                        st[k] = v * decay_factor
-                    
-                    # Логируем только реальные изменения
+                    # Логируем экстремальные состояния
                     try:
                         from config import EMIT_PER_KEY_CLAMP as _EPK
                     except Exception:
                         _EPK = False
-                    if _EPK and abs(v - st[k]) > 0.001:  # было изменение
+                    if _EPK and is_extreme_state(v):
                         try:
                             if _struct_log:
                                 _struct_log.log_metric_row({
-                                    'event': 'state.natural_regulation',
+                                    'event': 'state.extreme',
                                     'key': k,
                                     'before': v,
                                     'after': st[k],
-                                    'reason': 'natural_decay' if abs(v) > 2.0 else 'stability'
+                                    'reason': 'soft_bound_applied'
                                 })
                             else:
-                                logger.debug('state.natural_regulation %s %.4f->%.4f', k, v, st[k])
+                                logger.debug('state.extreme %s %.4f->%.4f', k, v, st[k])
                         except Exception:
                             pass
             except Exception:
@@ -1663,28 +1914,18 @@ class OntogenSystem:
             except Exception:
                 pass
         
-        # --- КЛЮЧЕВОЕ ИЗМЕНЕНИЕ: Раздельное сохранение в память ---
-        # 1. Сохраняем наблюдение за миром (только если оно изменилось)
+        # --- КРИТИЧНО: НЕ сохраняем статичное описание мира ---
+        # Описание комнаты не меняется и засоряет память дубликатами
+        # Сохраняем только ДИНАМИЧЕСКИЙ контент: диалог и действия
+        
         # Sanitize observation early (safety + normalization)
         try:
             from .sanitizer import InputSanitizer  # local import to avoid cycle during bootstrap
             observation_s = InputSanitizer.sanitize(observation)
         except Exception:
             observation_s = observation
-        if observation_s != self.last_observation:
-            # Извлекаем чистое описание мира, без реплики воспитателя
-            world_desc = observation_s.split('Воспитатель говорит:')[0].strip()
-            if world_desc: # Если есть что сохранять
-                # avoid exact-duplicate world descriptions being stored repeatedly
-                if world_desc.strip() != getattr(self, 'last_world_desc', '').strip():
-                    if store_memory:
-                        self.memory.add_memory(world_desc, {
-                            "type": "perception",
-                            "importance": "0.6",
-                            "speaker": "world"
-                        })
-                    self.last_world_desc = world_desc
-            self.last_observation = observation_s
+        
+        self.last_observation = observation_s
 
         # 2. Сохраняем реплику Онтогена
         # Sanitize response
@@ -1951,13 +2192,8 @@ class OntogenSystem:
                     current_observation = "Ты в безопасном и спокойном месте. " + self._safe_mode_location
                     full_observation = current_observation
                     
-                    # По умолчанию игнорируем вход пользователя в safe-mode
-                    try:
-                        _allow_input = os.getenv('ONT_SAFE_MODE_ALLOW_INPUT', '0') in ('1','true','True')
-                    except Exception:
-                        _allow_input = False
-                    
-                    if _allow_input and caretaker_input:
+                    # В safe-mode ВСЕГДА принимаем ввод пользователя
+                    if caretaker_input:
                         # Если разрешён ввод, добавляем его к safe-observation
                         try:
                             from .sanitizer import InputSanitizer
@@ -1966,7 +2202,7 @@ class OntogenSystem:
                         except Exception:
                             sanitized_input = caretaker_input[:256]  # fallback
                         if sanitized_input:
-                            full_observation += f"\nВоспитатель говорит: {sanitized_input}"
+                            full_observation += f"\n{sanitized_input}"
                     else:
                         # В safe-mode блокируем ввод пользователя
                         caretaker_input = ""
@@ -1987,7 +2223,7 @@ class OntogenSystem:
                         except Exception:
                             sanitized_input = caretaker_input[:256]  # fallback: truncate
                         if sanitized_input:
-                            full_observation += f"\nВоспитатель говорит: {sanitized_input}"
+                            full_observation += f"\n{sanitized_input}"
 
                 # Событие корреляции шага (для связи всех последующих метрик и артефактов)
                 # phase=start фиксирует момент начала итерации до построения memory_context и генерации.
@@ -2009,12 +2245,77 @@ class OntogenSystem:
                     pass
                 
                 # 2. ПОИСК релевантного опыта
-                # Ищем в памяти based on the current situation (уже с правильным окружением)
-                relevant_memories = self.memory.retrieve_memories (
-                    query_text=full_observation,
-                    n_results=3,
-                    where={"type": {"$nin": ["reflection", "safe_reflection"]}}  # Исключаем инсайты и безопасные рефлексии из контекста
-                )
+                # НАУЧНЫЙ ПОДХОД: Вероятностная активация памяти
+                # Человек не вспоминает при каждом слове!
+                relevant_memories = []
+                if caretaker_input and caretaker_input.strip():
+                    # Вычисляем вероятность воспоминания
+                    import math
+                    import random as _rnd
+                    recall_prob = 0.0
+                    
+                    # Фактор 1: Явные триггеры (сильный)
+                    obs_lower = caretaker_input.lower()
+                    memory_keywords = ['помнишь', 'вчера', 'раньше', 'прошлый', 'было', 'говорил', 'сказал']
+                    if any(kw in obs_lower for kw in memory_keywords):
+                        recall_prob += 0.9
+                    
+                    # Фактор 2: Curiosity (плавный)
+                    curiosity = float(self.internal_state.get('curiosity', 0.5))
+                    curiosity_contrib = 1.0 / (1.0 + math.exp(-10 * (curiosity - 0.7)))
+                    recall_prob += curiosity_contrib * 0.5
+                    
+                    # Фактор 3: Familiarity (низкая novelty → знакомо → вспоминает)
+                    novelty = float(getattr(self, '_last_novelty', 0.5))
+                    familiarity = 1.0 - novelty
+                    familiarity_contrib = 1.0 / (1.0 + math.exp(-10 * (familiarity - 0.7)))
+                    recall_prob += familiarity_contrib * 0.3
+                    
+                    # Вероятностное решение
+                    if _rnd.random() < recall_prob:
+                        relevant_memories = self.memory.retrieve_memories(
+                            query_text=caretaker_input,
+                            n_results=3,
+                            where={"type": {"$nin": ["reflection", "safe_reflection"]}}
+                        )
+                        if _struct_log:
+                            try:
+                                _struct_log.debug('memory.recall_triggered', 
+                                               recall_prob=round(recall_prob, 3),
+                                               curiosity=curiosity,
+                                               novelty=novelty,
+                                               count=len(relevant_memories))
+                            except Exception:
+                                pass
+                    else:
+                        if _struct_log:
+                            try:
+                                _struct_log.debug('memory.recall_skipped', 
+                                               recall_prob=round(recall_prob, 3),
+                                               reason='probability_threshold')
+                            except Exception:
+                                pass
+                
+                # Фильтруем токсичные воспоминания (этичный подход вместо удаления)
+                def is_coherent_memory(mem_text: str) -> bool:
+                    """Проверяет когерентность воспоминания."""
+                    if not mem_text or len(mem_text) < 10:
+                        return False
+                    # Проверка на путаницу местоимений (признак галлюцинации)
+                    if "Вы:" in mem_text or "Ты:" in mem_text:
+                        return False
+                    # Проверка на странные фразы (признак галлюцинации)
+                    strange_phrases = ["Пушкин", "Latin", "chicken", "однажды вечером", "Чем же занимается"]
+                    if any(phrase in mem_text for phrase in strange_phrases):
+                        return False
+                    # Проверка длины (слишком длинные = галлюцинации)
+                    if len(mem_text) > 300:
+                        return False
+                    return True
+                
+                # Фильтруем и оставляем только 1 лучшее воспоминание
+                filtered_memories = [m for m in relevant_memories if is_coherent_memory(m.get('text', ''))]
+                relevant_memories = filtered_memories[:1] if filtered_memories else []
                 
                 # Сохраняем ID найденных воспоминаний для метрик
                 retrieved_memory_ids = [mem.get('id') for mem in relevant_memories if mem.get('id')]
@@ -2028,10 +2329,24 @@ class OntogenSystem:
                 # Deduplicate and trim memory_context to avoid repeated, noisy entries
                 memory_context = ""
                 if relevant_memories:
-                    # Используем новую семантическую систему памяти
-                    memory_context = self.retrieve_memories_and_build_semantic_context(full_observation, n_results=3)
+                    # Используем УЖЕ НАЙДЕННЫЕ воспоминания (избегаем двойного поиска)
+                    memory_texts = [m.get('text', '').strip() for m in relevant_memories if m.get('text', '').strip()]
+                    memory_context = " ".join(memory_texts[:1])  # Только 1 воспоминание
                 
                 # 3. РАЗМЫШЛЕНИЕ и генерация ответа
+                
+                # T-MEMORY-005: Sync memory systems before generation
+                if hasattr(self, '_memory_coordinator') and self._memory_coordinator:
+                    try:
+                        sync_result = self._memory_coordinator.on_context_change(
+                            observation=full_observation,
+                            memory_context=memory_context,
+                            step_id=step_id
+                        )
+                        if DEBUG and sync_result.get('synced'):
+                            logger.debug("Memory systems synced: %s", sync_result)
+                    except Exception as e:
+                        logger.warning("Memory coordinator sync failed: %s", e)
 
                 print("\nОнтоген размышляет...")
                 if DEBUG:
@@ -2039,6 +2354,25 @@ class OntogenSystem:
                     logger.debug("Passing observation to brain (len=%d):\n%s\n--- END observation ---", len(full_observation), full_observation)
 
                 ontogen_response = self.brain.think(full_observation, memory_context, internal_state=self.internal_state, step_id=step_id)
+
+                # Проверяем, была ли коррекция (модель продолжила за воспитателя)
+                correction_info = None
+                if hasattr(self.brain, 'get_last_correction'):
+                    correction_info = self.brain.get_last_correction()
+                    if correction_info and correction_info.get('had_continuation'):
+                        # Сохраняем откорректированный диалог в память для обучения
+                        try:
+                            correction_example = f"Воспитатель: {caretaker_input}\nОнтоген: {correction_info['corrected_text']}"
+                            self.memory.add_memory(correction_example, {
+                                "type": "dialogue_correction",
+                                "importance": "0.95",
+                                "speaker": "system",
+                                "lesson": "stop_after_own_response"
+                            })
+                            if DEBUG:
+                                logger.debug("Saved dialogue correction to memory: continuation_type=%s", correction_info.get('continuation_type'))
+                        except Exception as e:
+                            logger.warning("Failed to save correction to memory: %s", e)
 
                 if DEBUG:
                     logger.debug("Raw model response (after cleaning): %s", ontogen_response)
@@ -2271,7 +2605,7 @@ class OntogenSystem:
         вместо прямого включения текста воспоминаний
         """
         try:
-            from core.semantic_memory import SemanticMemoryAnalyzer
+            from src.core.semantic_memory import SemanticMemoryAnalyzer
             
             # Получаем релевантные воспоминания
             relevant_memories = self.memory.retrieve_memories(query_text, n_results=n_results)
@@ -2287,14 +2621,9 @@ class OntogenSystem:
                 if text:
                     memory_data.append((text, metadata))
             
-            # Создаем семантический анализатор
-            analyzer = SemanticMemoryAnalyzer()
-            
-            # Получаем влияние памяти на состояние
-            memory_influence = analyzer.create_semantic_context(memory_data)
-            
-            # Форматируем для включения в промпт
-            context = analyzer.format_memory_influence(memory_influence)
+            # ИСПРАВЛЕНИЕ: Возвращаем реальный текст памяти вместо абстрактных описаний
+            memory_texts = [text for text, _ in memory_data]
+            context = " ".join(memory_texts[:3])
             
             # Логируем использование semantic path (T-P3 observability)
             try:
@@ -2304,17 +2633,13 @@ class OntogenSystem:
                 pass
             
             # Логируем для отладки
-            logger.debug(f"semantic_memory.context", 
-                        associations=memory_influence.associations,
-                        themes=memory_influence.associations, 
-                        tone=memory_influence.emotional_tone,
-                        confidence=memory_influence.confidence_boost,
-                        context_preview=context[:100])
+            if DEBUG:
+                logger.debug(f"semantic_memory.context: {len(memory_texts)} memories, context_len={len(context)}")
             
             return context
             
         except Exception as e:
-            logger.warning(f"semantic_memory.error", error=str(e))
+            logger.warning(f"semantic_memory.error: {str(e)}")
             # Fallback к старой логике если что-то не работает
             return self.retrieve_memories_and_build_context_legacy(query_text, n_results)
 

@@ -28,7 +28,7 @@ def diagnose_novelty_issue():
         
         # Проверяем память
         print(f"\n📂 СОСТОЯНИЕ ПАМЯТИ:")
-        emb_provider = HashEmbeddingProvider(size=32)
+        emb_provider = HashEmbeddingProvider(size=384)
         memory = Memory(embedding_provider=emb_provider)
         
         # Подсчитываем документы

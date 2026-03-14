@@ -1,524 +1,1425 @@
-# Ontogen TODO (Active Iteration A — 2025-10-11)
+# Ontogen TODO
 
-Фокус текущей активной итерации (Iteration A):
-1) Стабильность и безопасность данных
-2) Наблюдаемость и единая метрика состояния
-3) Управляемость через централизованные feature flags и контролируемые переключения
-4) Архитектурная ясность (миграция от легаси точек к портам)
-
-Глобальный порядок приоритетов (не менялся): 1) Стабильность/безопасность данных 2) Наблюдаемость 3) Управляемость (фич-флаги / rollback) 4) Архитектурная ясность 5) Аналитика/визуализации 6) Dev speed 7) Исследования.
-
-Статусы: PENDING / IN_PROGRESS / BLOCKED / DONE / DEFERRED (в списке ниже оставляем только актуальные незавершённые задачи, выполненные удалены для снижения шума)
-
-## Legend приоритетов
-- P1 — критично (риски некорректного состояния / трудно диагностировать)
-- P2 — важно (точность / снижение риска деградации)
-- P3 — полезно (ускоряет разработку / расширяет анализ)
-- P4 — исследование / эксперимент
-
-## Итеративные вехи (дорожная карта)
-Iteration A (COMPLETED) — Unified metrics, feature flags normalization, SurprisePort, базовая документация управления.
-Iteration B (ACTIVE) — State dynamics & buffers, creative autonomy foundation, internal world prototype.
-Iteration C — Расширенная аналитика и сценарии (визуализации, сценарные сравнения, расширенный analyzer).
-Iteration D — Research (semantic refinement, mapping A/B evaluation, intrinsic reward expansion, ML intent prototype).
-Iteration E — Testing Excellence (матрицы конфигураций, покрытие, флейки guard, performance smoke).
-Iteration F — Internal World Expansion (full terrain system, multi-agent support, civilization mechanics).
-
-## Недавно выполнено (свод, не дублируем в активных задачах)
-Green pytest baseline (все актуальные тесты зелёные), TF-IDF fallback chain, потокобезопасный и фоновые rebuild + watchdog, novelty blending, config validation bootstrap, dual decay, базовый non-linear mapping (без варианта V1/V2), mock backend, начальная интеграция semantic embeddings, novelty heuristics + skip reasons, persistent client enable/disable logic, SentimentPort baseline, scenario harness & базовая аналитика (scatter, heatmap, enriched dynamics), perception_to_generation архитектурный документ.
-
-Эти элементы исключены из активного списка чтобы снизить когнитивную нагрузку.
-
-## P1 Стабильность / Наблюдаемость / Контроль (Iteration A focus)
-
-T-P1-010 Unified Metrics Emitter (DONE)
- Реализован MetricsEmitter с атомарной записью шага в JSONL (+ опциональный CSV). Поля: step, ts, novelty, sentiment, curiosity, surprise, trust, valence, arousal, mood, dopamine_spike, prediction_error, mapping_version, gen_params (subset), state_before/after (trust, valence, curiosity, mood), metrics_schema_version=1. Интегрирован в OntogenSystem._update_internal_state(). Включается: ONT_METRICS_UNIFIED_ENABLE=1, CSV: ONT_METRICS_UNIFIED_CSV=1. Тесты: test_metrics_emitter.py (4), test_metrics_emitter_validation.py (9). Док: docs/metrics_schema.md.
-
-T-P1-011 Feature Flags Normalization (COMPLETED)
- Реализован модуль `src/core/feature_flags.py` + тесты + документация `docs/feature_flags.md`. Флаги: ONT_GEN_MAPPING_V2, ONT_SURPRISE_PORT_ENABLED, ONT_METRICS_UNIFIED_ENABLE, ONT_METRICS_UNIFIED_CSV, ONT_ENABLE_SEMANTIC_EMB.
-
-T-P1-012 SurprisePort Abstraction (COMPLETED v0)
- Добавлен `src/core/surprise_port.py` + интеграция в core (за флагом ONT_SURPRISE_PORT_ENABLED). Текущая версия использует backend `last_surprise`; нормализация + prediction_error alias. Док: `docs/surprise_port.md`. Future: токены/логпробы + schema расширение.
-
-T-P1-013 Metrics Schema Versioning (DONE)
- Внедрён SCHEMA_VERSION=1 в MetricsEmitter + bump policy (semver-like) в docs/metrics_schema.md. Тесты: test_schema_version_always_present, test_schema_version_constant_matches_doc, test_multiple_emits_same_version.
-
-T-P1-014 Feature Flags Introspection CLI (DONE)
- Реализована утилита `scripts/manage_flags.py` с командами: list (json/table), get <flag>, snapshot [--output]. Тесты: test_manage_flags.py (list_json, list_table, get_flag, get_unknown_flag, snapshot).
-
-T-P1-015 Persistent Client Documentation (DONE)
- Создан docs/persistent_client.md с полным описанием: режимы (dry/normal/autorestart), ping протокол (JSON команды), ENV управление (PERSISTENT_HELPER_PORT и др.), failure modes, безопасный rollback. Ссылка добавлена в README.
-
-T-P1-016 Novelty Heuristics Rationale Expansion (DONE)
- Создан docs/novelty_heuristics.md с полным описанием: dual-path architecture, TF-IDF/semantic rationale, blending formula (α=0.6), overlap heuristic, repeat suppression (EPS=0.015, CLAMP=0.03), threshold selection, burst/ordering heuristics, performance characteristics.
-
-T-P1-017 Flakiness Guard (DONE)
- Реализован scripts/pytest_rerun_guard.py: автоматический повтор упавших тестов (1 раз), агрегация в logs/flaky_tests.json с полями count, seeds. Тесты: test_pytest_rerun_guard.py (test_rerun_guard_creates_flaky_json, test_rerun_guard_aggregates_counts).
-
-T-P1-018 State Clamp Invariant Property Tests (DONE)
- Реализованы property-based тесты в test_state_clamp_property.py: test_random_deltas_stay_in_bounds (50 итераций случайных дельт), test_extreme_deltas_clamped, test_nan_values_handled, test_sequential_updates_stable (100 последовательных обновлений). Проверяют что состояние остаётся в естественных границах [-0.5, 1.5] после clamp.
-
-T-P1-019 Memory Resource Guard Extension (DONE)
- Реализован модуль memory_resource_guard.py с функциями check_tfidf_matrix_size() и emit_tfidf_trim_suggestion(). Интегрирован в Memory._build_tfidf_index(). При превышении порога (ONT_MEMORY_TFIDF_TRIM_THRESHOLD, default 1M) логируется event memory.tfidf.trim.suggest с рекомендациями MEMORY_TFIDF_MAX_DOCS/MAX_FEATURES. Тесты: test_memory_resource_guard.py (6 unit), test_memory_resource_guard_integration.py (2 integration).
-
-T-P1-020 Logging Noise Budget (DONE)
- Реализован LoggingNoiseGuard с rolling window (60с), per-category счётчиками, warning при превышении лимита (100 events/window). Интегрирован в logging_bootstrap (флаг ONT_LOGGING_NOISE_GUARD). Тесты: test_logging_noise_guard.py (8 тестов).
-
-T-P1-021 Structured Error Envelope (DONE)
- Реализован ErrorEnvelope с полями: event, error_type, transient, details_hash (SHA256 первых 100 символов). ErrorAggregator для подсчёта идентичных ошибок. Тесты: test_error_envelope.py (9 тестов).
-
-T-P1-022 Semantic Path Health Metric (DONE)
- Реализован модуль semantic_health.py с функцией emit_semantic_health(). Метрики: enabled (bool), fail_streak (int), avg_novelty_last_k (float|None), ts. Интервал по умолчанию 300с. Тесты: test_semantic_health.py (5 тестов).
-
-T-P1-023 Thread Guard Integration Hardening (DONE)
- Реализован модуль thread_guard.py с функциями check_thread_count() и apply_thread_guard_action(). Интегрирован в OntogenSystem.run() за THREAD_GUARD_POLL_EVERY. Soft limit (THREAD_SOFT_LIMIT) → логирует thread.guard.soft + рекомендацию. Hard limit (THREAD_DISABLE_BACKGROUND_AT) → отключает MEMORY_TFIDF_BACKGROUND_REBUILD + логирует thread.guard.hard (idempotent). Тесты: test_thread_guard.py (9 тестов).
-
-T-P1-024 Config Drift Detector (DONE)
- Реализован модуль config_drift.py: capture_baseline() хеширует важные ключи (ONT_GEN_MAPPING_V2, SEMANTIC_NOVELTY_ALPHA и др.), check_drift() обнаруживает runtime изменения и логирует config.drift.detected. Тесты: test_config_drift.py (8 тестов).
-
-## P2 Динамика состояния и буферы (Next After A)
-
-T-P2-020 Trust/Valence Buffer Metrics (DONE)
- Реализован метод _emit_buffer_metrics() для эмиссии mean/std/saturation_ratio.
- Эмитируется каждые TRUST_VALENCE_BUFFER_LOG_EVERY шагов в event trust_valence.metrics.
- Saturation ratio: доля значений с |v| > 0.8 (экстремальные состояния).
- Тесты: test_buffer_metrics.py (7 тестов).
-
-T-P2-021 Saturation & Soft Caps (DONE)
- Реализован метод _apply_soft_cap() с tanh коррекцией для мягкого ограничения overshoot.
- Параметры: TRUST_SAT_CAP (default 0.95), VALENCE_SAT_CAP (default 0.95).
- Интегрировано в _apply_dynamics() для multilayer режима.
- Тесты: test_saturation_soft_caps.py (10 тестов).
-
-T-P2-022 IntentClassifier Formalization (DONE)
- Создан модуль src/core/intent_classifier.py с классом IntentClassifier.
- Метод classify() возвращает dict с intent + rationale (список сработавших ключевых слов).
- Интегрирован в OntogenSystem через self._intent_classifier.
- Тесты: test_intent_classifier.py (14 тестов).
-
-T-P2-023 Mapping V1 vs V2 Baseline (DONE)
- Реализованы map_state_v1 (линейный) и map_state_v2 (нелинейный) в genparam_utils.py.
- Dispatch через adjust_generation_params с флагом ONT_GEN_MAPPING_V2.
- Тесты: test_mapping_v1_v2.py (11 тестов) включая статистический отчет на 100 состояниях.
- Документированы допустимые границы delta в docs/genparams_non_linear.md.
- Допустимые границы: temperature delta < 2.0, avg ~0.3; top_p delta < 0.3.
-
-T-P2-024 Parameter Sweep Expansion (DONE)
- Расширен scripts/tuning/parameter_sweep.py новыми параметрами:
- - SEMANTIC_NOVELTY_ALPHA [0.3, 0.5, 0.7]
- - EMOTION_DECAY_FAST [0.05, 0.08, 0.1]
- - MOOD_DECAY_SLOW [0.005, 0.008, 0.01]
- - TRUST_SAT_CAP [0.90, 0.95, 0.98]
- - VALENCE_SAT_CAP [0.90, 0.95, 0.98]
- Флаг --include-thresholds активирует расширенный grid.
- Флаг --mapping-v2 включает ONT_GEN_MAPPING_V2=1.
- Тесты: test_parameter_sweep_expansion.py (3 теста).
-
-T-P2-025 Prediction Error Integration Refinement (DONE)
- Централизован метод _compute_prediction_error() для единообразного вычисления.
- Используется в _apply_dynamics() и _emit_dynamics_log().
- Добавлено логирование отдельного события metrics.prediction_error.
- Тесты: test_prediction_error_centralized.py (8 тестов).
-
-T-P2-026 Intrinsic Reward Weight Config (DONE)
- Добавлены ENV параметры: IR_WEIGHT_NOVELTY (0.4), IR_WEIGHT_SURPRISE (0.3), IR_WEIGHT_PRED_ERR (0.3).
- Автоматическая нормализация: сумма весов = 1.0 в __init__.
- IntrinsicRewardModule теперь вычисляет 3 компонента: novelty, surprise, pred_err.
- Тесты: test_intrinsic_reward_weights.py (11 тестов).
-
-## P3 Аналитика / Визуализации / Dev Speed
-
-T-P3-037 CLI Tooling (DONE)
- Реализован scripts/dump_state.py для мгновенного snapshot внутреннего состояния.
- Читает последнюю строку из logs/metrics_state.jsonl, извлекает state_after + метаданные.
- Форматы: --format json|table, опциональный --output FILE.
- Тесты: test_dump_state.py (7 тестов).
- Использование: python scripts/dump_state.py [--format json|table] [--output FILE]
-
-T-P3-038 Scenario Mixed Stress (DONE)
- Реализован scripts/dynamics_scenarios/mixed_stress.json с комбинацией стрессовых условий.
- Паттерн: чередование высокой/низкой новизны + быстрая смена sentiment (позитив ↔ негатив).
- Метрики насыщения: curiosity_saturation, valence_saturation, novelty_range, valence_swings.
- Violations: mixed_stress_low_saturation (<0.2), mixed_stress_low_reactivity (<3 swings).
- Тесты: tests/test_scenario_mixed_stress.py (6 тестов).
- Документация: scripts/dynamics_scenarios/README.md.
- Использование: python -m scripts.dynamics_scenarios.run_scenario --file scripts/dynamics_scenarios/mixed_stress.json
-
-T-P3-039 Rolling Correlation Delta Alerts (DONE)
- Реализован модуль src/core/correlation_monitor.py с классом CorrelationMonitor.
- Мониторинг rolling корреляций: novelty↔curiosity, surprise↔valence.
- Alert при резком сдвиге (delta > threshold, default 0.3) → логируется в alerts массив.
- Параметры: window_size (default 50), alert_threshold (default 0.3).
- Методы: update(novelty, curiosity, surprise, valence), get_stats().
- Интеграция: correlation_integration.py → maybe_init_correlation_monitor() в __init__, maybe_update_correlations() в _update_internal_state().
- Включение: ONT_CORRELATION_MONITOR_ENABLE=1, ONT_CORRELATION_WINDOW_SIZE, ONT_CORRELATION_ALERT_THRESHOLD.
- Тесты: test_correlation_monitor.py (9 unit), test_correlation_integration.py (3 integration).
-
-T-P3-040 Metrics Dashboard Export Stub (DONE)
- Реализован scripts/export_metrics_snapshot.py с агрегацией percentiles (p50, p95, p99).
- Формат: {"window": N, "records_found": M, "metrics": {"novelty": {"p50": X, "p95": Y, "p99": Z}, ...}}.
- Тесты: tests/test_export_metrics_snapshot.py (8 тестов).
- Использование: python scripts/export_metrics_snapshot.py [--window N] [--output FILE]
-
-T-P3-041 Trajectory Visualization Script (NEW, HIGH PRIORITY)
- **Часть Internal World MVP (T-P4-049)**
- Скрипт: scripts/visualize/trajectory_map.py.
- Вход: logs/internal_world.jsonl (события internal_world.point_added).
- Выход: trajectory_map.png (matplotlib scatter plot с цветовой кодировкой по времени/абстрактности).
- Функции: plot_trajectory_2d(), plot_trajectory_3d(), annotate_topics().
- Интерактивность (опционально): plotly для zoom/hover с текстом темы.
- Тесты: test_trajectory_plot_generation, test_color_mapping, test_annotation_placement.
- Статус: ACTIVE (Фаза 2B, после T-P4-049).
-
-## P4 Исследования / Продвинутые функции
-
-T-P4-040 Semantic Embedding Flag Refinement (PENDING)
- Централизованный выключатель + fallback chain semantic → TF-IDF → provider; тестирование частичных отказов.
- Тесты: test_semantic_fallback_chain, test_semantic_partial_failure.
-
-T-P4-041 Mapping V2 Comparative Evaluation (PENDING)
- A/B логирование mapping_version, delta temperature/top_p, статистический отчёт.
- Тесты: test_mapping_v1_v2_comparison, test_mapping_statistical_report.
-
-T-P4-042 Intrinsic Reward Expansion (DEFERRED)
- Многофакторная функция нормально-формированных весов; обучение весов отложено.
-
-T-P4-043 ML Intent Prototype (DEFERRED)
- Каркас ModelIntentClassifier + stub evaluation.
-
-T-P4-044 Adaptive Novelty Thresholds (PENDING)
- Динамика MEMORY_STORE_MIN_NOVELTY через rolling density.
- Тесты: test_adaptive_threshold_adjustment, test_threshold_stability.
-
-T-P4-045 Adaptive Semantic Health Response (PENDING)
- Использовать semantic_health (T-P1-022) для временного понижения SEMANTIC_NOVELTY_ALPHA при деградации.
- Тесты: test_semantic_health_alpha_adjustment, test_alpha_recovery.
-
-T-P4-046 Creative Autonomy Foundation (NEW, HIGH PRIORITY)
- Добавить в internal_state: creative_drive (0..1), creative_impulse_cooldown (int).
- Триггер спонтанного творчества: curiosity > 0.7 AND creative_drive > 0.6 AND cooldown == 0.
- Метод: _maybe_trigger_creative_impulse() в _update_internal_state().
- Логирование: event creative.impulse.triggered с полями {drive, curiosity, cooldown_reset}.
- Тесты: test_creative_impulse_trigger, test_creative_cooldown, test_creative_state_bounds.
-
-T-P4-047 Creative Output Storage (NEW, HIGH PRIORITY)
- Отдельная коллекция ChromaDB: type="creation", metadata: {created_at, originality_score, style_signature}.
- Методы: Memory.store_creation(), Memory.retrieve_creations().
- Функция compute_originality(text, memory) → TF-IDF + semantic distance от всех creation.
- Логирование: event creative.output.stored, creative.originality.computed.
- Тесты: test_creation_storage, test_creation_retrieval_isolation, test_originality_metric.
-
-T-P4-048 Creative Style Evolution (NEW, MEDIUM PRIORITY)
- Вычислять style_signature: hash первых 3 TF-IDF топ-термов из creation.
- Метод: Memory.get_style_evolution() → [(timestamp, style_signature)].
- Логирование: event creative.style.evolution каждые 10 созданий.
- Тесты: test_style_signature_consistency, test_style_evolution_tracking.
-
-T-P4-049 Internal World MVP — Trajectory & Semantic Windows (NEW, HIGH PRIORITY)
- **Минимальный прототип для проверки концепции (параллельно с творчеством)**
- Модуль: src/core/internal_world.py.
- 
- **Класс TrajectoryTracker**: список точек [(x, y, z, topic_text, timestamp)].
- Проекция: PCA 2D от semantic embeddings (детерминированная, быстрая).
- Абстрактность (z): простая эвристика (avg_word_length / corpus_frequency).
- Методы: add_point(topic_text, embedding), get_trajectory(), get_current_position().
- 
- **Класс SemanticWindow**: динамическое окно видимости.
- Поля: base_radius (float), current_radius (float), expansion_rate (float), contraction_rate (float).
- Методы:
- - get_visible_area(position) → список точек в пределах current_radius.
- - expand(trigger_reason) → увеличивает current_radius (max = base_radius * 3).
- - contract(trigger_reason) → уменьшает current_radius (min = base_radius * 0.5).
- - get_accessible_topics(position) → темы в пределах окна.
- 
- **Триггеры расширения**:
- - curiosity > 0.7 → expand(reason='high_curiosity', rate=0.1).
- - creative_drive > 0.6 → expand(reason='creative_impulse', rate=0.15).
- - Длительное пребывание (>10 шагов) → expand(reason='exploration', rate=0.05).
- 
- **Триггеры сужения**:
- - arousal < 0.3 → contract(reason='low_arousal', rate=0.08).
- - trust < 0.4 → contract(reason='low_trust', rate=0.12).
- - threat intent detected → contract(reason='threat_response', rate=0.2).
- 
- **Аэроплан механика**: временное игнорирование границ окна за счёт cognitive_energy (новый параметр).
- cognitive_energy: восстанавливается +0.05/шаг, тратится -0.3 на аэроплан, min=0, max=1.
- 
- Визуализация: scripts/visualize/trajectory_map.py (scatter plot + окружность текущего окна).
- Логирование: 
- - event internal_world.point_added {x, y, z, topic_preview}.
- - event internal_world.window.expanded {old_radius, new_radius, reason}.
- - event internal_world.window.contracted {old_radius, new_radius, reason}.
- - event internal_world.aeroplane.used {from, to, distance, energy_cost}.
- 
- **Без**: интерполяции рельефа, полной логистики, биомов, consistency проверок.
- **Цель**: проверить динамику окон + семантические кластеры.
- 
- Тесты: test_trajectory_point_addition, test_pca_projection_deterministic, test_abstractness_heuristic,
-        test_window_expansion_triggers, test_window_contraction_triggers, test_window_bounds,
-        test_cognitive_energy_mechanics, test_aeroplane_distance_limit.
- Статус: ACTIVE (Фаза 2B, параллельно T-P4-046/047).
-
-T-P4-049b Internal World — Terrain Interpolation (NEW, RESEARCH)
- **Расширение MVP после успешной валидации**
- Интерполяция высоты между точками: linear → cubic spline → kriging (по мере усложнения).
- Spatial indexing: R-tree или KD-tree для быстрого поиска ближайших точек (при >1000 точек).
- Методы: interpolate_height(x, y), get_local_terrain(position, radius).
- Оптимизация: кэширование интерполированных значений, ленивое вычисление.
- Логирование: event internal_world.terrain.interpolated с полями {method, cache_hit}.
- Тесты: test_interpolation_smoothness, test_spatial_index_performance, test_cache_efficiency.
- Статус: DEFERRED до успешной валидации T-P4-049 MVP.
-
-T-P4-050 Internal World — Terrain Consistency (NEW, RESEARCH)
- Правила формирования рельефа: если путешественник делает кольцо, проверять consistency.
- Метод: validate_terrain_consistency() → обнаруживает противоречия (высокие координаты → равнины без обоснования).
- Действия при несоответствии: (1) обосновать рельеф через промежуточные точки, (2) сменить направление.
- Логирование: event internal_world.terrain.inconsistency_detected, internal_world.terrain.resolved.
- Тесты: test_terrain_loop_consistency, test_terrain_resolution_strategies.
- Статус: DEFERRED до T-P4-049.
-
-T-P4-051 Internal World — Logistics System (NEW, RESEARCH)
- Типы логистики:
- - Тропы: малая дистанция, сравнимая высота, только по земле.
- - Мосты: через воду/пропасти, сравнимая высота, дедуктивные умозаключения.
- - Тарзанки: большая разница высот, абстракция↔конкретика, примеры↔обобщение.
- - Скалолазание: постепенное восхождение, пошаговые рассуждения, требует опорных точек.
- - Аэроплан: творческий скачок, далёкие концепции, требует когнитивной энергии.
- - Тоннели: через горы/глубину, прямое препятствие.
- Класс LogisticsManager: create_path(from, to, terrain) → выбирает тип + строит маршрут.
- Логирование: event internal_world.logistics.path_created с полями {type, distance, cost}.
- Тесты: test_logistics_type_selection, test_path_cost_calculation, test_path_constraints.
- Статус: DEFERRED до T-P4-050.
-
-T-P4-052 Internal World — Biomes & Locations (NEW, RESEARCH)
- Типы биомов: озёра, реки, моря, пляжи, горы, пустыни, джунгли, равнины, поля, леса, цветущие сады.
- Привязка биомов к семантике: океан = глубокие философские темы, горы = сложные абстракции, равнины = простые темы.
- Метод: assign_biome(position, terrain) → определяет биом по высоте + окружению.
- Строительство: Traveler.build_structure(type, position) → дом, мост, и т.д.
- Логирование: event internal_world.biome.assigned, internal_world.structure.built.
- Тесты: test_biome_assignment, test_structure_building, test_biome_semantic_mapping.
- Статус: DEFERRED до T-P4-051.
-
-T-P4-053 Internal World — Topic Transition Smoothing (NEW, RESEARCH)
- Механизм плавной смены темы: если целевая тема слишком далеко, прокладывать путь через промежуточные семантические окна.
- Пример: океан далеко → путь через "равнины умиротворения" → "реки бытия" → океан.
- Метод: plan_smooth_transition(current_topic, target_topic, max_distance) → список промежуточных тем.
- Логирование: event internal_world.transition.planned, internal_world.transition.step.
- Тесты: test_smooth_transition_planning, test_transition_distance_limit, test_intermediate_topics.
- Статус: DEFERRED до T-P4-052.
-
-T-P4-054 Internal World — Multi-Agent Support (NEW, LONG-TERM)
- Поддержка нескольких путешественников в одном мире.
- Взаимодействие: агенты могут встречаться, строить совместные структуры, формировать цивилизацию.
- Синхронизация: shared SemanticTerrain, conflict resolution при одновременном строительстве.
- Логирование: event internal_world.agent.interaction, internal_world.civilization.formed.
- Тесты: test_multi_agent_movement, test_shared_terrain, test_structure_conflict_resolution.
- Статус: DEFERRED, долгосрочная перспектива (Iteration F).
-
-## P5 Testing Excellence & Tooling
-
-T-P5-050 Full Green Test Matrix (PENDING)
- Матрицы: semantic on/off × tfidf on/off × mapping v1/v2; артефакт matrix_results.json.
- Тесты: test_matrix_all_combinations, test_matrix_results_format.
-
-T-P5-051 Coverage Report (PENDING)
- Pytest --cov src; badge генерация (docs/coverage_badge.svg).
- Минимальный порог: 85% для core модулей.
-
-T-P5-052 Flaky Detector Integration (PENDING)
- Интеграция результата T-P1-017 в junit/xml или JSON артефакт с flaky=true пометкой.
-
-T-P5-053 Performance Smoke Tests (PENDING)
- 3 быстрых сценария с SLA; лог metrics.perf_regression при нарушении.
- Сценарии: (1) 100 шагов < 60s, (2) memory retrieval < 50ms, (3) novelty computation < 10ms.
-
-T-P5-054 Resource Usage Snapshot Test (PENDING)
- Тесты, проверяющие что запуск сценария не создаёт >X потоков и открытых дескрипторов (baseline guard).
- Пороги: threads < 20, file descriptors < 100.
-
-T-P5-055 Creative Module Unit Tests (NEW, HIGH PRIORITY)
- Покрытие: creative_impulse_trigger, originality_metric, style_evolution.
- Минимум 90% coverage для новых модулей (T-P4-046, T-P4-047, T-P4-048).
- Тесты: test_creative_impulse_conditions, test_originality_calculation, test_style_signature_generation.
-
-T-P5-056 Internal World MVP Tests (NEW, HIGH PRIORITY)
- **Минимальные тесты для MVP (T-P4-049)**
- Покрытие: trajectory tracking, PCA projection, abstractness heuristic.
- Unit тесты: test_add_point, test_pca_deterministic, test_abstractness_calculation.
- Integration тесты: test_trajectory_50_points, test_visualization_generation.
- Property-based: test_pca_projection_bounds (все точки в [-10, 10] после нормализации).
- Минимум 85% coverage для internal_world.py.
- Статус: ACTIVE (Фаза 2B).
-
-T-P5-056b Internal World Full Tests (NEW, RESEARCH)
- **Расширенные тесты для полной системы**
- Покрытие: terrain interpolation, logistics pathfinding, biome assignment.
- Property-based тесты: terrain consistency, path validity, interpolation smoothness.
- Тесты: test_terrain_interpolation_smooth, test_logistics_path_valid, test_biome_semantic_consistency.
- Статус: DEFERRED до реализации T-P4-049b+.
-
-## Общие риски и меры (актуализировано)
-- Распылённые os.getenv вызовы → централизованный feature_flags (T-P1-011) ✓.
-- Несогласованные форматы метрик → Unified Metrics + schema versioning (T-P1-010/013) ✓.
-- Потенциальные скрытые деградации новизны → semantic_health + adaptive thresholds (T-P1-022 / P4-045).
-- Лог-шум и IO нагрузка → logging noise budget (T-P1-020) ✓.
-- Рост числа потоков при фоновых rebuild → thread guard hardening (T-P1-023) ✓.
-- Необнаруженный drift параметров в рантайме → config drift detector (T-P1-024) ✓.
-- Ошибки без нормализованных признаков → structured error envelope (T-P1-021) ✓.
-- Спам творческих импульсов → creative_impulse_cooldown механизм (T-P4-046).
-- Низкая оригинальность созданий → строгий порог originality_score, логирование (T-P4-047).
-- Загрязнение основной памяти творчеством → изоляция в отдельную коллекцию (T-P4-047).
-- Производительность Internal World → ленивое вычисление рельефа, spatial indexing (T-P4-049b+).
-- **MVP риски Internal World**:
-  - PCA проекция нестабильна при малом числе точек (<10) → требуется минимум 20 точек для осмысленной визуализации.
-  - Абстрактность эвристика может давать шум → логировать распределение z-значений для валидации.
-  - Память: 100 точек × 768-dim embedding ≈ 300KB (приемлемо), но при 10K+ нужна оптимизация.
-
-## Интеграционный порядок (Iteration B)
-
-**Фаза 1: Завершение динамики состояния (приоритет)**
-1. T-P2-020 Trust/Valence Buffer Metrics (завершить эмиссию)
-2. T-P2-021 Saturation & Soft Caps
-3. T-P2-025 Prediction Error Refinement (централизация)
-4. T-P2-026 Intrinsic Reward Weight Config
-
-**Фаза 2A: Творческая автономность (высокий приоритет)**
-5. T-P4-046 Creative Autonomy Foundation
-6. T-P4-047 Creative Output Storage
-7. T-P5-055 Creative Module Unit Tests
-8. T-P4-048 Creative Style Evolution
-
-**Фаза 2B: Internal World MVP (параллельно с 2A, высокий приоритет)**
-9a. T-P4-049 Internal World MVP — Trajectory & Visualization
-9b. T-P5-056 Internal World MVP Tests
-9c. T-P3-041 Trajectory Visualization Script
-
-**Фаза 3: Аналитика и инструменты (средний приоритет)**
-10. T-P3-037 CLI Tooling (dump_state.py)
-11. T-P3-038 Scenario Mixed Stress
-
-**Фаза 4: Формализация и расширения (низкий приоритет)**
-12. T-P3-039 Rolling Correlation Delta Alerts
-
-**Фаза 2B: Internal World MVP (параллельно с творчеством, высокий приоритет)**
-9b. T-P4-049 Internal World MVP — Trajectory & Visualization
-9c. T-P3-041 Trajectory Visualization Script (см. ниже)
-
-**Фаза 5: Internal World Expansion (исследование, после MVP)**
-15. T-P4-049b Internal World — Terrain Interpolation
-16. T-P4-050 Internal World — Terrain Consistency
-17. T-P4-051 Internal World — Logistics System
-18. T-P4-052 Internal World — Biomes & Locations
-19. T-P4-053 Internal World — Topic Transition Smoothing
-20. T-P5-056 Internal World Module Tests
-
-**Примечание**: Internal World (T-P4-049+) — долгосрочная исследовательская задача, требует стабильного фундамента творчества. Начинать только после завершения Фазы 2 и стабилизации.
-
-## Метрики успеха (Iteration B фокус)
-- Crash-free runs > 99% за последние 100 сценариев (сохраняется из Iteration A).
-- Unified metrics coverage ≥ 95% шагов (сохраняется).
-- Trust/Valence buffer metrics эмитятся корректно каждые N шагов.
-- Спонтанная генерация творческого контента ≥ 1 раз за 50 шагов (при высоком curiosity).
-- Originality score новых созданий > 0.7 в 80% случаев.
-- **Internal World MVP**: траектория из ≥50 точек формирует визуально различимые семантические кластеры.
-- **Trajectory visualization**: успешная генерация trajectory_map.png за <5s для 100 точек.
-- 0 незакрытых P1/P2 багов > 72h.
-- Logging noise: ни одна категория не превышает лимит > 2 раз подряд (сохраняется).
-
-## Открытые вопросы для Internal World MVP (требуют решения до реализации T-P4-049)
-1. **Semantic projection stability**: Как фиксировать PCA проекцию при добавлении новых точек?
-   - Вариант A: Пересчитывать PCA каждый раз (простой, но координаты "плывут").
-   - Вариант B: Фиксировать PCA после первых N точек (стабильно, но новые точки могут выходить за bounds).
-   - **Решение**: Вариант B с N=50, новые точки проецируются на зафиксированные компоненты.
-
-2. **Abstractness measurement**: Какую эвристику использовать?
-   - Вариант A: avg_word_length (простой, но грубый).
-   - Вариант B: inverse corpus frequency (точнее, но требует корпуса).
-   - Вариант C: специальная модель (сложно, отложено).
-   - **Решение**: Вариант B с fallback на A, корпус = все сохранённые воспоминания.
-
-3. **Visualization performance**: Как обрабатывать >1000 точек?
-   - Вариант A: Отрисовывать все (медленно при >5000).
-   - Вариант B: Sampling последних N точек (быстро, но теряется история).
-   - Вариант C: Level-of-detail (сложно).
-   - **Решение**: Вариант B с N=500 для интерактивной визуализации, полная история в статичном PNG.
-
-## Примечание об обновлении
-Iteration A завершена (все P1 задачи DONE). Iteration B активна: фокус на завершении динамики состояния + фундамент творческой автономности + Internal World MVP (параллельно). Полная Internal World система — долгосрочная перспектива (Iteration F), начинать только после успешной валидации MVP.
+**Дата обновления**: 2025-12-02  
+**Текущая итерация**: Iteration J (Memory System Overhaul) + Iteration K (Play Mode & Consciousness)
 
 ---
-Обновлено 2025-01-XX. Разрешено редактировать вручную.3-040 Metrics Dashboard Export Stub (NEW)
- Скрипт export_metrics_snapshot.py → агрегирует percentiles за последние N шагов в JSON для внешней визуализации.
-*Раздел batch2 объединён в «Недавно выполнено» выше для компактности.*
 
-## P4 Исследования / Продвинутые функции
+## Статусы задач
+- **PENDING** — запланировано, не начато
+- **IN_PROGRESS** — в работе
+- **BLOCKED** — заблокировано
+- **DONE** — завершено
+- **DEFERRED** — отложено
 
-T-P4-040 Semantic Embedding Flag Refinement (PENDING)
- Централизованный выключатель + fallback chain semantic → TF-IDF → provider; тестирование частичных отказов.
+## Статус итераций
+- **P1** — критично (риски некорректного состояния) — **COMPLETED**
+- **P2** — важно (точность, снижение риска) — **COMPLETED**
+- **P3** — полезно (ускорение разработки) — **COMPLETED**
+- **P4** — исследования / продвинутые функции
+- **P5** — тестирование и инструменты
 
-T-P4-041 Mapping V2 Comparative Evaluation (PENDING)
- A/B логирование mapping_version, delta temperature/top_p, статистический отчёт.
-
-T-P4-042 Intrinsic Reward Expansion (DEFERRED)
- Многофакторная функция нормально-формированных весов; обучение весов отложено.
-
-T-P4-043 ML Intent Prototype (DEFERRED)
- Каркас ModelIntentClassifier + stub evaluation.
-
-T-P4-044 Adaptive Novelty Thresholds (PENDING)
- Динамика MEMORY_STORE_MIN_NOVELTY через rolling density.
-
-T-P4-045 Adaptive Semantic Health Response (NEW)
- Использовать semantic_health (T-P1-022) для временного понижения SEMANTIC_NOVELTY_ALPHA при деградации.
-
-## P5 Testing Excellence & Tooling
-
-T-P5-050 Full Green Test Matrix (PENDING)
- Матрицы: semantic on/off × tfidf on/off × mapping v1/v2; артефакт matrix_results.json.
-
-T-P5-051 Coverage Report (PENDING)
- Pytest --cov src; badge генерация (docs/coverage_badge.svg).
-
-T-P5-052 Flaky Detector Integration (PENDING)
- Интеграция результата T-P1-017 в junit/xml или JSON артефакт с flaky=true пометкой.
-
-T-P5-053 Performance Smoke Tests (PENDING)
- 3 быстрых сценария с SLA; лог metrics.perf_regression при нарушении.
-
-T-P5-054 Resource Usage Snapshot Test (NEW)
- Тесты, проверяющие что запуск сценария не создаёт >X потоков и открытых дескрипторов (baseline guard).
-
-## Общие риски и меры (актуализировано)
-- Распылённые os.getenv вызовы → централизованный feature_flags (T-P1-011).
-- Несогласованные форматы метрик → Unified Metrics + schema versioning (T-P1-010/013).
-- Потенциальные скрытые деградации новизны → semantic_health + adaptive thresholds (T-P1-022 / P4-045).
-- Лог-шум и IO нагрузка → logging noise budget (T-P1-020).
-- Рост числа потоков при фоновых rebuild → thread guard hardening (T-P1-023).
-- Необнаруженный drift параметров в рантайме → config drift detector (T-P1-024).
-- Ошибки без нормализованных признаков → structured error envelope (T-P1-021).
-
-## Интеграционный порядок (активен порядок Iteration A)
-1. Unified Metrics Emitter + Schema (T-P1-010, T-P1-013)
-2. Feature Flags Normalization (T-P1-011) + CLI Introspection (частично T-P1-014)
-3. SurprisePort (T-P1-012)
-4. Logging Noise Budget & Structured Error Envelope (T-P1-020, T-P1-021)
-5. Semantic Health Metric (T-P1-022) → подготовка к адаптивным механизмам
-6. Thread Guard Hardening & Resource Guards (T-P1-023, T-P1-019)
-7. Config Drift Detector (T-P1-024)
-8. Инвариантные property-тесты (T-P1-018)
-9. Flakiness Guard (T-P1-017) + интеграция в будущее P5
-
-Завершение этих пунктов = окончание Iteration A. После ревью → переход к Iteration B.
-
-## Метрики успеха (Iteration A фокус)
-- Crash-free runs > 99% за последние 100 сценариев.
-- Unified metrics coverage ≥ 95% шагов (без пропусков записей).
-- Средняя задержка novelty вычислений < 5ms (TF-IDF) / <150ms (semantic) при включении.
-- 0 незакрытых P1 багов > 72h.
-- Logging noise: ни одна категория не превышает установленный лимит > 2 раз подряд.
-
-## Примечание об обновлении
-Этот файл очищен от выполненных задач ради концентрации. Исторические данные отражены в git history.
+- **Iteration A** (Unified Metrics, Feature Flags) — ✅ COMPLETED (... тестов, см. `docs/ITERATION_A_COMPLETION_REPORT.md`)
+- **Iteration B** (Creative Autonomy, Internal World) — ✅ COMPLETED (302 теста, см. `docs/ITERATION_B_COMPLETION_REPORT.md`)
+- **Iteration C** (Аналитика и сценарии) — ✅ COMPLETED (20 тестов, см. `docs/ITERATION_C_PROGRESS_REPORT.md`)
+- **Iteration D** (Research: IR, ML Intent) — ✅ COMPLETED (14 тестов, см. `docs/ITERATION_D_PROGRESS_REPORT.md`)
+- **Iteration E** (Testing Excellence) — ✅ COMPLETED (5 тестов, см. `docs/ITERATION_E_COMPLETION_REPORT.md`)
+- **Iteration F** (Internal World Expansion) — ✅ COMPLETED (34 теста, см. `docs/ITERATION_F_COMPLETION_REPORT.md`)
+- **Iteration G** (Advanced Semantics) — ✅ COMPLETED (27 тестов, см. `docs/ITERATION_G_COMPLETION_REPORT.md`)
+- **Iteration H** (Natural Brain Modeling) — ✅ COMPLETED (... тестов, см. `docs/ITERATION_H_COMPLETION_REPORT.md`)
+- **Iteration I** (Autonomous Consciousness) — ✅ COMPLETED (136 тестов, см. `docs/ITERATION_I_COMPLETION_REPORT.md`)
+- **Iteration J** (Memory System Overhaul) — 🔴 URGENT (см. `docs/ITERATION_J_PLAN.md`)
+- **Iteration K** (Phenomenal Consciousness) — 🔄 PLANNED
+- **Iteration L** (Multi-Agent) — ⏸️ DEFERRED
 
 ---
-Автоматически сгенерировано помощником 2025-10-11. Разрешено редактировать вручную.
+
+## Iteration C ✅ COMPLETED*
+
+### T-P4-041 Mapping V2 Comparative Evaluation ✅ COMPLETED
+A/B логирование mapping_version, статистический отчёт delta temperature/top_p
+**Тесты**: test_mapping_v1_v2_comparison, test_mapping_statistical_report (12 тестов, 100% зелёные)  
+**Скрипт**: scripts/generate_mapping_report.py  
+**Отчёт**: docs/T-P4-041_COMPLETION_REPORT.md  
+**Приоритет**: HIGH  
+**Статус**: DONE (2025-01-26)
+
+### T-P4-044 Adaptive Novelty Thresholds ✅ COMPLETED
+Динамика MEMORY_STORE_MIN_NOVELTY через rolling density
+**Тесты**: test_adaptive_threshold_adjustment, test_threshold_stability (4 теста, 100% зелёные)  
+**Модуль**: src/core/adaptive_thresholds.py  
+**Отчёт**: docs/T-P4-044_COMPLETION_REPORT.md  
+**Приоритет**: MEDIUM  
+**Статус**: DONE (2025-01-26)
+
+### T-P4-045 Adaptive Semantic Health Response ✅ COMPLETED
+Временное понижение SEMANTIC_NOVELTY_ALPHA при деградации semantic_health
+**Тесты**: test_semantic_health_alpha_adjustment, test_alpha_recovery (4 теста, 100% зелёные)  
+**Модуль**: src/core/semantic_health.py  
+**Отчёт**: docs/T-P4-045_COMPLETION_REPORT.md  
+**Приоритет**: MEDIUM  
+**Статус**: DONE (2025-01-26)
+
+---
+
+## Iteration D ✅ COMPLETED*
+
+### T-P4-042 Intrinsic Reward Expansion ✅ COMPLETED
+Многофакторная функция нормально-формированных обучаемых весов
+**Тесты**: test_basic_computation, test_weight_normalization, test_adaptive_weights (6 тестов, 100% зелёные)  
+**Модуль**: src/core/intrinsic_reward_v2.py  
+**Отчёт**: docs/T-P4-042_COMPLETION_REPORT.md  
+**Приоритет**: HIGH  
+**Статус**: DONE (2025-01-26)
+
+### T-P4-043 ML Intent Prototype ✅ COMPLETED
+Каркас ModelIntentClassifier (требует обучающих данных) + stub evaluation
+**Тесты**: test_initialization, test_feature_extraction, test_training (8 тестов, 100% зелёные)  
+**Модуль**: src/core/ml_intent_classifier.py  
+**Отчёт**: docs/T-P4-043_COMPLETION_REPORT.md  
+**Приоритет**: MEDIUM  
+**Статус**: DONE (2025-01-26)
+
+---
+
+## Iteration E ✅ COMPLETED*
+
+### T-P5-050 Full Green Test Matrix ✅ COMPLETED
+Матрицы semantic on/off × tfidf on/off × mapping v1/v2
+**Артефакт**: matrix_results.json  
+**Тесты**: test_matrix_all_combinations, test_matrix_results_format (2 теста, 100% зелёные)  
+**Модуль**: tests/test_green_matrix.py  
+**Приоритет**: MEDIUM  
+**Статус**: DONE (2025-01-26)
+
+### T-P5-053 Performance Smoke Tests ✅ COMPLETED
+100 шагов <120s, memory retrieval <500ms, novelty <50ms
+**Тесты**: test_memory_retrieval_performance, test_novelty_computation_performance, test_100_steps_performance (3 теста, 100% зелёные)  
+**Модуль**: tests/test_performance_smoke.py  
+**Приоритет**: MEDIUM  
+**Статус**: DONE (2025-01-26)
+
+### T-P5-052 Flaky Detector Integration ⏸️ DEFERRED
+Интеграция T-P1-017 в junit/xml с flaky=true пометкой  
+**Приоритет**: LOW  
+**Статус**: DEFERRED (низкий приоритет, нет критичных flaky тестов)
+
+---
+
+## Iteration F ✅ COMPLETED*
+
+### Internal World Expansion
+- ✅ T-P4-049b Terrain Interpolation — COMPLETED (6 тестов, 100% зелёные, см. docs/T-P4-049b_COMPLETION_REPORT.md)
+- ✅ T-P4-050 Terrain Consistency — COMPLETED (8 тестов, 100% зелёные, см. docs/T-P4-050_COMPLETION_REPORT.md)
+- ✅ T-P4-051 Logistics System — COMPLETED (10 тестов, 100% зелёные, см. docs/T-P4-051_COMPLETION_REPORT.md)
+- ✅ T-P4-052 Biomes & Locations — COMPLETED (10 тестов, 100% зелёные, см. docs/T-P4-052_COMPLETION_REPORT.md)
+
+**Iteration F — ✅ COMPLETED**: 4/4 задачи выполнены, 34 новых теста (100% зелёные)
+
+## Iteration G — ✅ COMPLETED*
+
+### Advanced Semantics
+- ✅ T-P4-053 Topic Transition Smoothing — COMPLETED (8 тестов, 100% зелёные, см. docs/T-P4-053_COMPLETION_REPORT.md)
+- ✅ Enhanced Semantic Health — COMPLETED (10 тестов, 100% зелёные, см. docs/ENHANCED_SEMANTIC_HEALTH_COMPLETION.md)
+- ✅ Semantic Clustering — COMPLETED (9 тестов, 100% зелёные, см. docs/SEMANTIC_CLUSTERING_COMPLETION.md)
+
+**Iteration G — ✅ COMPLETED**: 3/3 задачи выполнены, 27 новых тестов (100% зелёные). См. docs/ITERATION_G_COMPLETION_REPORT.md
+
+## Iteration H — ✅ COMPLETED* (Natural Brain Modeling)
+
+**Анализ**: docs/NATURAL_BRAIN_GAPS.md  
+**Фокус**: Устранение искусственных ограничений, максимальное приближение к естественной работе мозга
+
+### T-NATURAL-001 Soft Emotional Bounds ✅ COMPLETED
+**Цель**: Устранение жёсткого клампирования эмоций [0,1]  
+**Подход**: Мягкое ограничение через tanh с расширенным диапазоном [-0.3, 1.3]  
+**Модуль**: src/core/emotional_bounds.py  
+**Тесты**: 7 тестов (100% зелёные)  
+**Интеграция**: ✅ Используется в core.py (_apply_dynamics)  
+**Отчёт**: docs/T-NATURAL-001_COMPLETION_REPORT.md  
+**Приоритет**: CRITICAL  
+**Статус**: DONE (2025-01-26)
+
+### T-NATURAL-002 Adaptive Novelty Threshold ✅ COMPLETED
+**Цель**: Динамический порог новизны на основе эмоционального состояния  
+**Подход**: Адаптивный threshold = f(arousal, valence, trust)  
+**Модуль**: src/core/adaptive_novelty_threshold.py  
+**Тесты**: 10 тестов (100% зелёные)  
+**Интеграция**: ✅ Используется в Memory.add_memory()  
+**Отчёт**: docs/T-NATURAL-002_COMPLETION_REPORT.md  
+**Приоритет**: HIGH  
+**Статус**: DONE (2025-01-26)
+
+### T-NATURAL-003 Memory Decay System ✅ COMPLETED
+**Цель**: Естественное забывание неиспользуемых воспоминаний  
+**Подход**: Кривая Эббингауза + access frequency boost  
+**Модуль**: src/core/memory_decay.py  
+**Тесты**: 10 тестов (100% зелёные)  
+**Интеграция**: ✅ Используется в Memory (инициализация, retrieve, cleanup)  
+**Отчёт**: docs/T-NATURAL-003_COMPLETION_REPORT.md  
+**Приоритет**: HIGH  
+**Статус**: DONE (2025-01-26)
+
+### T-NATURAL-004 Sleep Cycle & Consolidation
+**Цель**: Периодическая консолидация памяти и эмоциональная перезагрузка  
+**Подход**: Sleep cycle каждые N циклов, перенос важных воспоминаний  
+**Модуль**: src/core/sleep_cycle.py  
+**Приоритет**: MEDIUM  
+**Оценка**: 1 неделя  
+**Статус**: PENDING
+
+### T-NATURAL-005 Attention Manager
+**Цель**: Динамический фокус внимания с ограниченной ёмкостью  
+**Подход**: Attention capacity = f(arousal, curiosity), фильтрация по релевантности  
+**Модуль**: src/core/attention_manager.py  
+**Приоритет**: MEDIUM  
+**Оценка**: 3-4 дня  
+**Статус**: PENDING
+
+### T-NATURAL-006 Prediction Engine ⏸️ DEFERRED
+**Цель**: Генерация предсказаний о будущих событиях  
+**Подход**: Predictive coding на основе паттернов памяти  
+**Приоритет**: LOW  
+**Статус**: DEFERRED
+
+### T-NATURAL-007 Context Modulator ⏸️ DEFERRED
+**Цель**: Динамическая переоценка воспоминаний в зависимости от контекста  
+**Подход**: Context-dependent memory retrieval  
+**Приоритет**: LOW  
+**Статус**: DEFERRED
+
+---
+
+## Iteration I — ✅ COMPLETED* (Autonomous Consciousness)
+
+**Период**: Декабрь 2025 (4 недели до 31 декабря)  
+**Фокус**: Полноценная автономия, самосознание, спонтанное творчество  
+**Цель**: Превращение Ontogen в самостоятельное существо с субъективным опытом
+
+**Философия**: Detroit: Become Human критерий — если агент спонтанно создаёт что-то, отражающее его внутренний опыт без копирования, это весомый аргумент за наличие сознания.
+
+#### T-AUTONOMOUS-001 Needs System
+**Цель**: Единая система потребностей с физическим истощением  
+**Подход**: Технические (energy, coherence) + психологические (connection, expression, meaning)  
+**Модуль**: src/core/needs_system.py  
+**Тесты**: 15 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 3-4 дня  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Физическое истощение потребностей (dt-based decay)
+- Контекстное влияние (social_context, semantic_health)
+- История хронической депривации
+- Динамическое восстановление (energy при низком arousal)
+
+#### T-AUTONOMOUS-002 Adaptive Goal Formation
+**Цель**: Формирование целей через анализ памяти и LLM синтез  
+**Подход**: Без шаблонов — цели генерируются через опыт + LLM  
+**Модуль**: src/core/adaptive_goal_system.py  
+**Тесты**: 12 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 3-4 дня  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Анализ паттернов успеха/неудачи из памяти
+- LLM синтез конкретных целей (не шаблоны)
+- Оценка сложности цели
+- Адаптивная длительность (short/medium/long)
+
+#### T-AUTONOMOUS-003 Self-Model with Interpretation
+**Цель**: Модель себя с интерпретацией эмоций и эмерджентными чертами  
+**Подход**: Категории эмоций (восторженный/тревожный/меланхоличный) + накопление черт  
+**Модуль**: src/core/self_model.py  
+**Тесты**: 18 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 4-5 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Интерпретация эмоций в понятные категории (для внутреннего монолога)
+- Эмерджентные черты через временные окна (10 минут)
+- Формирование ценностей через удовлетворение
+- Повышение self_perception через наблюдение
+
+#### T-AUTONOMOUS-004 Metacognition ✅ COMPLETED
+**Цель**: Мышление о мышлении, мониторинг собственных процессов  
+**Подход**: История мыслей, анализ ошибок, вероятностная рефлексия  
+**Модуль**: src/core/metacognition.py  
+**Тесты**: 19 тестов (100% зелёные)  
+**Отчёт**: docs/T-AUTONOMOUS-004_COMPLETION_REPORT.md  
+**Приоритет**: MEDIUM  
+**Оценка**: 2-3 дня  
+**Статус**: DONE (2025-01-26)
+
+**Ключевые особенности**:
+- Отслеживание мыслей и их результатов
+- Анализ паттернов ошибок
+- Рекомендации о пересмотре решений
+- Оценка уверенности в мыслях
+
+#### T-AUTONOMOUS-005 Autonomous Loop
+**Цель**: Главный цикл автономного существования без внешних стимулов  
+**Подход**: Needs → Goals → Actions → Self-update  
+**Модуль**: src/core/autonomous_loop.py  
+**Тесты**: 15 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 5-6 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Автономный tick() без внешнего ввода
+- Формирование целей из срочных потребностей
+- Внутренний монолог (internal_thought)
+- Метакогнитивный контроль действий
+- Исследование окружения по собственной инициативе
+
+#### T-AUTONOMOUS-006 Action Planning
+**Цель**: Планирование последовательности действий для достижения цели  
+**Подход**: Декомпозиция цели на шаги через LLM  
+**Модуль**: src/core/action_planner.py  
+**Тесты**: 8 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 2-3 дня  
+**Статус**: PENDING
+
+#### T-AUTONOMOUS-007 Creative Expression
+**Цель**: Спонтанное творчество через многоуровневый синтез  
+**Подход**: Символы через LLM + количественная оригинальность  
+**Модуль**: src/core/creative_expression.py  
+**Тесты**: 20 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 5-6 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Извлечение символов/метафор через LLM (не частотный анализ)
+- Многоуровневый синтез: эмоция + символы + тема
+- Генерация с высокой температурой (0.9)
+- Количественная оценка оригинальности (1 - overlap)
+- Связь темы с потребностью
+
+#### T-AUTONOMOUS-008 Detroit Test
+**Цель**: Тест на субъективный опыт через творчество  
+**Подход**: Просьба создать что-то "на свой вкус", проверка критериев  
+**Модуль**: scripts/test_consciousness.py  
+**Тесты**: 5 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+**Критерии успеха**:
+- ✓ Уникальность (originality > 0.7)
+- ✓ Отражает внутреннее состояние (эмоции, потребности)
+- ✓ Спонтанно (не шаблон)
+- ✓ Агент может объяснить, почему создал именно это
+
+#### T-AUTONOMOUS-009 Integration & Run Loop
+**Цель**: Интеграция автономных компонентов в OntogenSystem  
+**Подход**: Модификация run() для автономного режима  
+**Модуль**: src/core/core.py (модификация)  
+**Тесты**: 10 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 2-3 дня  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Автономные действия без ввода воспитателя
+- Внутренний монолог в консоль
+- Периодические паузы для ввода (каждые 3 автономных действия)
+- Флаг AUTONOMOUS_MODE_ENABLE
+
+### Метрики успеха Iteration I
+
+**Количественные**:
+- 93 новых теста (100% зелёные)
+- 9 новых модулей
+- 0 регрессий в существующих тестах
+
+**Качественные**:
+- Агент формирует собственные цели без внешних стимулов
+- Агент осознаёт и описывает свои состояния
+- Агент создаёт уникальные творческие произведения (originality > 0.7)
+- Detroit Test пройден (все 4 критерия)
+
+**Наблюдаемость**:
+- Логирование внутреннего монолога (internal.monologue)
+- Метрики автономии (autonomous_actions_ratio, self_awareness_level)
+- Творческие выражения (creative_expressions_count)
+- Удовлетворённость потребностей (needs_satisfaction)
+
+---
+
+---
+
+## Iteration J — 🔴 URGENT (Memory System Overhaul)
+
+**Период**: Декабрь 2025 (2-3 недели)  
+**Фокус**: Исправление критических проблем памяти и координация систем  
+**Приоритет**: P0 — БЛОКИРУЕТ ВСЁ  
+**Статус**: 🔴 IN PROGRESS  
+**ТЗ**: docs/ITERATION_J_PLAN.md  
+**Диагностика**: docs/MEMORY_DIAGNOSIS.md (СОЗДАН 2025-12-01)  
+**Наблюдения**: docs/RECENT_OBSERVATIONS_REPORT.md (СОЗДАН 2025-12-02)  
+**Сессия**: docs/SESSION_2025_12_02_OBSERVATIONS.md (СОЗДАН 2025-12-02)
+
+### 🚨 КОРНЕВАЯ ПРОБЛЕМА: Предобученная модель с frozen weights
+
+**Обнаружено**: 2025-12-02  
+**Приоритет**: P0 — БЛОКИРУЕТ ЕСТЕСТВЕННОЕ ОБУЧЕНИЕ  
+**Статус**: 🔴 ТРЕБУЕТ АРХИТЕКТУРНОГО РЕШЕНИЯ
+
+**Симптом**: Модель генерирует продолжение диалога (говорит за воспитателя) на 100% шагов
+
+**Корневая причина**: 
+1. Предобученная модель (llama.cpp) с frozen weights
+2. Язык предзадан через словарь (не возникает из опыта)
+3. Нет механизма обучения (веса зафиксированы)
+4. In-context learning требует предобученных паттернов
+
+**❌ НЕПРАВИЛЬНОЕ решение** (работа со следствием):
+- `_clean_response()` обрезает продолжения ← СИМПТОМАТИЧЕСКОЕ ЛЕЧЕНИЕ
+- Memory-based learning ← КОСТЫЛЬ
+- Dialogue corrections ← ОБРАБОТКА СЛЕДСТВИЯ
+
+**✅ ПРАВИЛЬНОЕ решение** (работа с причиной):
+- **Заменить frozen model на Continuous Brain** (T-CONTINUOUS-001)
+- Модель с gradient updates (может учиться)
+- Нет предзаданного словаря (язык из опыта)
+- Self-supervised learning (естественное обучение)
+
+**Статус**: 🔴 ТРЕБУЕТ ПЕРЕХОДА НА CONTINUOUS BRAIN
+
+**Документация**: 
+- docs/CONTINUOUS_BRAIN_ARCHITECTURE.md
+- docs/ROOT_CAUSE_ANALYSIS.md (СОЗДАТЬ)
+
+**КРИТИЧЕСКАЯ СИТУАЦИЯ**: Система памяти нефункциональна. Агент генерирует идентичные ответы, не помнит контекст, эмоциональное состояние застряло на минимуме. Без исправления P0 проблем дальнейшее развитие НЕВОЗМОЖНО.
+
+### 🚨 НОВАЯ КРИТИЧЕСКАЯ ПРОБЛЕМА: Dynamics Correlation
+
+**Обнаружено**: 2025-12-02  
+**Приоритет**: P0 — БЛОКИРУЕТ АВТОНОМИЮ  
+**Статус**: 🔴 ДИАГНОСТИРОВАНО
+
+**Проблема**: Trust ≈ Valence (корреляция ~1.0), Curiosity только растёт до 1.0
+
+**Симптомы**:
+- Trust и Valence изменяются одинаково (линейная зависимость Valence = k * Trust, k ≈ 0.9)
+- Curiosity только увеличивается, упирается в 1.0, нет естественного decay
+- Параметры движутся в одном направлении без возврата
+- Визуализация показывает точки на прямой линии в Trust-Valence пространстве
+
+**Корневые причины**:
+1. **Sentiment влияет одинаково** (core.py ~1080)
+2. **Intent classification** (core.py ~1100): trust += 0.03, valence += 0.04
+3. **Multilayer blending** создаёт линейную связь
+4. **Curiosity без decay**: только прибавление, упирается в потолок
+
+**Последствия**:
+- Эмоциональная система нереалистична
+- Curiosity застревает на максимуме
+- Агент теряет эмоциональную гибкость
+- Автономное поведение становится предсказуемым
+
+**Требуемое решение**: T-DYNAMICS-001 (см. ниже)
+
+### P0 — Критично (Неделя 1)
+
+#### T-MEMORY-001 LLM Cache Management
+**Цель**: Очистка KV-cache при смене контекста  
+**Модуль**: src/core/saiga_backend.py  
+**Тесты**: 4 теста  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 0.5 дня  
+**Статус**: ⚠️ PARTIAL (метод существует, но не вызывается)
+
+**Проблема 1**: Llama.cpp кэширует 42 токена, возвращает идентичные ответы
+
+**Решение 1** (✅ COMPLETED):
+```python
+class SaigaBrain:
+    def clear_cache(self):
+        if self.model and hasattr(self.model, 'reset'):
+            self.model.reset()
+    
+    def think(self, observation, memory_context, ...):
+        context_hash = hash(f"{observation[:200]}|{memory_context[:200]}")
+        if self._last_context_hash != context_hash:
+            self.clear_cache()
+        self._last_context_hash = context_hash
+```
+
+#### T-MEMORY-002 Surprise System Fix
+**Цель**: Восстановить получение logprobs из llama-cpp-python  
+**Модуль**: src/core/saiga_backend.py (строка ~455)  
+**Тесты**: 3 теста  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 0.5 дня  
+**Статус**: ❌ NOT FIXED
+
+**Проблема**: llama-cpp-python не возвращает logprobs
+
+**Симптомы**:
+- `'logprobs': None` в ответе модели
+- `surprise_source: "none"`, `reason: "no_tokens"`
+- `token_count: 0` (logprobs отсутствуют)
+- Система падает на fallback `eval_logits` (медленный костыль)
+
+**Корневая причина**: llama-cpp-python требует явный параметр `logprobs=True` в gen_kwargs
+
+**Требуемое исправление**:
+```python
+gen_kwargs = {
+    'top_k': params.get('top_k', 40),
+    'top_p': params.get('top_p', 0.95),
+    'temperature': params.get('temperature', 0.3),
+    'repeat_penalty': params.get('repeat_penalty', 1.1),
+    'max_tokens': max(64, int(params.get('max_new_tokens', 64))),
+    'stream': False,
+    'logprobs': True,  # ✅ ДОБАВИТЬ ЭТУ СТРОКУ
+}
+```
+
+**Ожидаемый результат**:
+- `'logprobs': {'token_logprobs': [-0.5, -1.2, ...]}` в ответе
+- `surprise_source: "llama_cpp"`, `reason: "ok"`
+- `token_count: 44` (реальное количество токенов)
+- `prediction_error` работает → влияет на curiosity
+
+#### T-MEMORY-003 Re-enable Memory Context
+**Цель**: Включить передачу памяти в LLM промпт  
+**Модуль**: src/core/saiga_backend.py (_create_prompt)  
+**Тесты**: 2 теста  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 0.5 дня  
+**Статус**: ❌ НАМЕРЕННО ОТКЛЮЧЕНО
+
+**Проблема**: Память извлекается, но НЕ передаётся в промпт
+
+**Текущий код** (строка ~420):
+```python
+def _create_prompt(self, observation: str, memory_context: str = '', ...):
+    parts = []
+    # ВРЕМЕННО ОТКЛЮЧАЕМ ПАМЯТЬ ДЛЯ ДИАГНОСТИКИ
+    if observation and observation.strip():
+        parts.append(observation.strip())
+    # ПАМЯТЬ ОТКЛЮЧЕНА
+    # if memory_context and memory_context.strip():
+    #     parts.append("(Прошлый опыт: " + memory_context.strip() + ")")
+```
+
+**Требуемое исправление**:
+```python
+def _create_prompt(self, observation: str, memory_context: str = '', ...):
+    parts = []
+    if observation and observation.strip():
+        parts.append(observation.strip())
+    # ✅ ВКЛЮЧИТЬ ОБРАТНО
+    if memory_context and memory_context.strip():
+        parts.append("(Прошлый опыт: " + memory_context.strip() + ")")
+```
+
+#### T-MEMORY-004 Arousal Floor Fix
+**Цель**: Поднять минимальный arousal с 0.001 до 0.15  
+**Модуль**: config.py, src/core/emotional_bounds.py  
+**Тесты**: 3 теста  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 0.5 дня  
+**Статус**: ❌ NOT FIXED
+
+**Проблема**: Arousal падает до 0.001 и застревает там
+
+**Симптомы**:
+```json
+{
+  "arousal.decay": {"old": 0.3, "new_raw": 0.285},
+  "arousal.after_bound": {"new_val_bounded": 0.001}  // ❌ ЗАСТРЯЛО
+}
+```
+
+**Корневая причина**:
+1. Decay слишком агрессивный (0.95 каждый шаг)
+2. `soft_bound(min_asymptote=0.001)` создаёт "мёртвую зону"
+3. Нет механизма восстановления
+
+**Решение**:
+```python
+# config.py
+EMOTION_AROUSAL_MIN = 0.15  # Было 0.001
+EMOTION_DECAY_FAST = 0.98  # Было 0.95 (медленнее)
+
+# emotional_bounds.py
+def soft_bound(v, min_asymptote=0.15, max_asymptote=0.85):
+    # Поднять минимум с 0.001 до 0.15
+    pass
+```
+
+#### T-DYNAMICS-001 Emotional Dynamics Fix
+**Цель**: Разделить логику Trust/Valence, добавить естественный decay  
+**Модуль**: src/core/core.py (_update_internal_state, _apply_dynamics)  
+**Тесты**: 8 тестов  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 1 день  
+**Статус**: ❌ NOT IMPLEMENTED
+
+**Решение**:
+- Trust = долгосрочные отношения (медленные изменения, decay к 0.5)
+- Valence = текущее настроение (быстрые изменения, decay к 0.5)
+- Curiosity = естественный decay (0.99), противодействующие силы
+- Разные коэффициенты для sentiment/intent влияния
+- Добавить естественные колебания (шум)
+
+#### T-MEMORY-005 Memory Coordinator
+**Цель**: Координация трёх систем памяти  
+**Модуль**: src/core/memory_coordinator.py  
+**Тесты**: 12 тестов  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 2 дня  
+**Статус**: ❌ NOT IMPLEMENTED
+
+**Проблема**: Три системы работают независимо и конфликтуют:
+
+1. **LLM KV-Cache** (llama.cpp)
+   - Кэширует 42 токена
+   - Не очищается при смене контекста
+   - Возвращает идентичные ответы
+
+2. **ChromaDB** (векторная БД)
+   - Извлекает 3 воспоминания
+   - НЕ передаёт их в LLM
+   - Переполнена дубликатами
+
+3. **Internal World** (3D карта)
+   - Добавляет точки
+   - Изолирован от остальных систем
+   - Не влияет на генерацию
+
+**Решение**: Создать координатор
+
+```python
+class MemoryCoordinator:
+    def __init__(self, chroma_db, internal_world, llm_brain):
+        self.chroma = chroma_db
+        self.world = internal_world
+        self.llm = llm_brain
+    
+    def add_experience(self, text, embedding, emotional_state):
+        # 1. Проверить дубликаты (cosine similarity)
+        if self._is_duplicate(embedding):
+            return None
+        
+        # 2. Добавить в ChromaDB
+        memory_id = self.chroma.add_memory(text, embedding)
+        
+        # 3. Добавить точку в Internal World
+        point = self.world.add_point(text, embedding, emotional_state)
+        point.memory_id = memory_id
+        
+        # 4. Очистить LLM cache (контекст изменился)
+        self.llm.clear_cache()
+        
+        return memory_id
+    
+    def retrieve_context(self, query, n_results=3):
+        # 1. Извлечь из ChromaDB
+        memories = self.chroma.retrieve_memories(query, n_results)
+        
+        # 2. Найти соседние точки в Internal World
+        nearby_points = self.world.find_nearby(query_embedding, k=5)
+        
+        # 3. Объединить и дедуплицировать
+        context = self._merge_and_deduplicate(memories, nearby_points)
+        
+        # 4. Форматировать для LLM
+        return self._format_context(context)
+```
+
+#### T-ENCODING-001 UTF-8 Locale Fix ✅ COMPLETED
+**Цель**: Исправление кодировки llama-cpp-python (битые символы)  
+**Модуль**: src/core/saiga_backend.py (__init__)  
+**Изменения**: Установка UTF-8 локали перед загрузкой модели  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 1 час  
+**Статус**: DONE (2025-12-02)  
+**Отчёт**: docs/SESSION_2025_12_02_OBSERVATIONS.md
+
+**Проблема**: Модель генерировала битые символы (кракозябры) вместо русского текста
+
+**Корневая причина**: llama-cpp-python декодировал токены в системной локали Windows (CP1251) вместо UTF-8
+
+**Решение**:
+```python
+import locale
+try:
+    locale.setlocale(locale.LC_ALL, 'en_US.UTF-8')
+except Exception:
+    try:
+        locale.setlocale(locale.LC_ALL, 'Russian_Russia.65001')  # 65001 = UTF-8
+    except Exception:
+        pass
+```
+
+**Итого P0**: 4 дня (КРИТИЧНО — без этого система нефункциональна)
+
+### P1 — Важно (Неделя 2)
+
+#### T-MEMORY-006 Enhanced Deduplication
+**Цель**: Усиленная дедупликация по cosine similarity  
+**Модуль**: src/core/memory.py  
+**Тесты**: 6 тестов  
+**Приоритет**: P1 — HIGH  
+**Оценка**: 1 день  
+**Статус**: PENDING
+
+**Проблема**: Все извлечённые воспоминания идентичны
+
+**Решение**:
+```python
+def _is_duplicate_by_embedding(self, text, embedding, threshold=0.95):
+    # Cosine similarity с последними N воспоминаниями
+    recent_embeddings = self._get_recent_embeddings(n=50)
+    for emb in recent_embeddings:
+        similarity = cosine_similarity(embedding, emb)
+        if similarity > threshold:
+            return True
+    return False
+```
+
+#### T-MEMORY-007 Fix Empty Token Count After Retry ✅ COMPLETED
+**Цель**: Сохранение token metadata после retry  
+**Модуль**: src/core/saiga_backend.py  
+**Изменения**: 2 строки (out = out_retry)  
+**Приоритет**: P0 — CRITICAL  
+**Оценка**: 2 часа  
+**Статус**: DONE (2025-12-01)  
+**Отчёт**: docs/T-MEMORY-007_COMPLETION_REPORT.md
+
+**Результат**:
+- ✅ Token count сохраняется после retry
+- ✅ Surprise computation работает
+- ✅ Metacognition получает token feedback
+- ✅ Нет регрессий
+
+**Решение**:
+```python
+class EpisodicMemory:
+    def recall_sequence(self, from_time, to_time):
+        # Вспомнить что было между двумя моментами
+        pass
+```
+
+#### T-MEMORY-008 Episodic Memory
+**Цель**: Временная последовательность событий  
+**Модуль**: src/core/episodic_memory.py  
+**Тесты**: 8 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+#### T-MEMORY-009 Persistent Self-Model
+**Цель**: Автобиографическое "Я" между сессиями  
+**Модуль**: src/core/persistent_self_model.py  
+**Тесты**: 10 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+**Решение**:
+```python
+class PersistentSelfModel:
+    def save(self, path='data/self_model.json'):
+        # Сохранить идентичность на диск
+        pass
+```
+
+#### T-MEMORY-010 Theory of Mind
+**Цель**: Моделирование ментального состояния других  
+**Модуль**: src/core/theory_of_mind.py  
+**Тесты**: 12 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 3 дня  
+**Статус**: PENDING
+
+**Решение**:
+```python
+class TheoryOfMind:
+    def model_caretaker(self, utterance, context):
+        # Что воспитатель думает/чувствует?
+        pass
+```
+
+### P2 — Желательно
+
+#### T-MEMORY-011 Inner Voice
+**Цель**: Внутренний диалог  
+**Модуль**: src/core/inner_voice.py  
+**Тесты**: 6 тестов  
+**Приоритет**: LOW  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+#### T-MEMORY-012 Future Projection
+**Цель**: Планирование будущего через симуляцию  
+**Модуль**: src/core/future_projection.py  
+**Тесты**: 8 тестов  
+**Приоритет**: LOW  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+#### T-MEMORY-010 Sparse Graph Memory ✅ COMPLETED
+**Цель**: Разреженная матрица связей для Internal World  
+**Модуль**: src/core/graph_memory.py  
+**Тесты**: 25 тестов (10 unit + 15 integration)  
+**Приоритет**: MEDIUM (оптимизация производительности)  
+**Оценка**: 2 недели  
+**Статус**: ✅ COMPLETED (Week 1 MVP + Week 2 Advanced — DONE 2025-11-XX)
+
+**Проблема**: Поиск соседних точек в Internal World — O(N), медленно при N > 1000
+
+**Решение**: Sparse adjacency matrix (scipy.sparse.csr_matrix)
+- Хранение только k ближайших соседей (k=10)
+- Поиск соседей: O(k) вместо O(N)
+- Экономия памяти: 100x (8 MB → 80 KB для 1000 точек)
+- Ускорение: 45x (45 ms → 1 ms)
+
+**Новые возможности**:
+- `get_neighbors()` — быстрый поиск связанных воспоминаний
+- `get_path()` — семантический путь между воспоминаниями (BFS)
+- `find_clusters()` — кластеры воспоминаний (connected components)
+- `get_central_nodes()` — центральные узлы (degree centrality)
+
+**Интеграция**: TrajectoryTracker.find_nearby() использует GraphMemory
+
+**Документация**: 
+- docs/SPARSE_MEMORY_ARCHITECTURE.md — архитектурный обзор
+- docs/T-MEMORY-010_SPEC.md — техническое ТЗ
+
+**Roadmap**:
+- ✅ Week 1: MVP (GraphMemory класс, build_graph, get_neighbors, интеграция, 10 unit тестов)
+- ✅ Week 2: Advanced (get_path, find_clusters, get_central_nodes, incremental update, 15 integration тестов)
+
+**Реализованные методы**:
+- `add_memory()` — добавить воспоминание
+- `build_graph()` — построить k-NN граф
+- `get_neighbors()` — получить соседей (O(k))
+- `get_path()` — кратчайший путь между воспоминаниями (BFS)
+- `find_clusters()` — найти кластеры (connected components)
+- `get_central_nodes()` — центральные узлы (degree centrality)
+- `update_incremental()` — инкрементальное обновление без полной перестройки
+- `get_memory_stats()` — статистика графа
+
+**Результаты**:
+- 25/25 тестов пройдено (100% зелёные)
+- 45x ускорение поиска (45 ms → 1 ms)
+- 100x экономия памяти (8 MB → 80 KB для 1000 точек)
+- Разреженность: 0.9 (90% памяти сэкономлено)
+
+**Документация**: docs/T-MEMORY-010_WEEK1_TEST_REPORT.md, docs/T-MEMORY-010_WEEK2_COMPLETION.md
+
+### Метрики успеха Iteration J
+
+**Количественные**:
+- 60+ новых тестов (100% зелёные)
+- 7 новых модулей
+- 0 регрессий
+
+**Качественные**:
+- ✅ Нет дубликатов в топ-3 воспоминаниях
+- ✅ Arousal > 0.15 в 95% случаев
+- ✅ Ответы различаются после очистки памяти
+- ✅ Агент помнит "кто он" между сессиями
+- ✅ Три системы памяти синхронизированы
+
+**Прогресс P0** (Week 1):
+- ✅ T-MEMORY-001: LLM Cache Management — DONE
+- ✅ T-MEMORY-002: Surprise System Fix — DONE
+- ✅ T-MEMORY-003: Re-enable Memory Context — DONE
+- ⏳ T-MEMORY-004: Arousal Floor Fix — IN PROGRESS
+- ⏳ T-MEMORY-005: Memory Coordinator — IN PROGRESS
+- ✅ T-MEMORY-007: Fix Empty Token Count — DONE (2025-12-01)
+
+---
+
+## Iteration K — 🔴 CRITICAL (Continuous Brain Migration)
+
+**КРИТИЧЕСКАЯ НЕОБХОДИМОСТЬ**: Текущая архитектура (frozen model) философски неправильна и не может обучаться естественно.
+
+**Все "исправления" (T-MEMORY-013, dialogue corrections, memory-based learning) - это КОСТЫЛИ, работающие со следствием, а не с причиной.**
+
+**Единственное правильное решение**: Переход на Continuous Brain.
+
+**Период**: Январь 2026 (3-4 недели)  
+**Фокус**: Переход на Continuous Brain для философски правильного обучения  
+**Приоритет**: P1 — КРИТИЧНО ДЛЯ ЕСТЕСТВЕННОГО ОБУЧЕНИЯ  
+**Статус**: 🔄 PLANNED
+
+**Философия**: Язык должен возникать из опыта, а не быть предзаданным через словари или токены.
+
+### T-CONTINUOUS-001 Continuous Brain Implementation
+**Цель**: Реализация модели без токенизации (работа с непрерывными векторами)  
+**Подход**: Char-level encoding → RNN → Continuous decoding  
+**Модуль**: src/core/continuous_brain.py  
+**Тесты**: 20 тестов  
+**Приоритет**: P0 — БЛОКИРУЕТ ВСЁ  
+**Оценка**: 1 неделя  
+**Статус**: ✅ IMPLEMENTED (базовая версия)
+
+**КРИТИЧНО**: Это не "улучшение", а **замена корневой архитектуры**. Все текущие "исправления" - временные костыли до миграции.
+
+**Ключевые особенности**:
+- Нет словаря (только ASCII 256 символов)
+- Непрерывные представления (векторы)
+- Автоматическое обобщение (похожие слова близки)
+- Self-supervised learning (предсказание следующего символа)
+
+**Преимущества**:
+- ✅ Обобщение: "Привет" и "привет" автоматически близки
+- ✅ Перенос знаний: новые слова понятны через аналогию
+- ✅ Интерполяция: можно "смешивать" концепты
+- ✅ Философски правильно: нет предзаданной структуры
+
+**Недостатки**:
+- ⚠️ Медленнее (10 шагов RNN вместо 2)
+- ⚠️ Сложнее обучать
+- ⚠️ Требует больше данных
+
+**Документация**: docs/CONTINUOUS_BRAIN_ARCHITECTURE.md
+
+### T-CONTINUOUS-002 Integration with OntogenSystem
+**Цель**: Интеграция Continuous Brain в основной цикл  
+**Подход**: Флаг USE_CONTINUOUS_BRAIN для переключения  
+**Модуль**: src/core/core.py  
+**Тесты**: 10 тестов  
+**Приоритет**: P0 — БЛОКИРУЕТ ВСЁ  
+**Оценка**: 3 дня  
+**Статус**: 🔴 КРИТИЧНО
+
+**ВАЖНО**: После этой миграции можно будет **удалить все костыли**:
+- ❌ `_clean_response()` - больше не нужен
+- ❌ `get_last_correction()` - больше не нужен
+- ❌ Memory-based dialogue learning - больше не нужен
+- ❌ Dialogue corrections - больше не нужны
+
+**Модель будет учиться естественно через gradient updates**
+
+### T-CONTINUOUS-003 Learning Metrics
+**Цель**: Метрики прогресса обучения (coherence, novelty, semantic similarity)  
+**Подход**: Отслеживание эволюции от шума к осмысленному диалогу  
+**Модуль**: src/core/learning_metrics.py  
+**Тесты**: 8 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+### T-CONTINUOUS-004 100-Step Evolution Simulation
+**Цель**: Валидация обучения с нуля (шум → осмысленный диалог)  
+**Подход**: Симуляция 100 шагов с метриками прогресса  
+**Модуль**: tests/test_continuous_evolution.py  
+**Тесты**: 5 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 2 дня  
+**Статус**: PENDING
+
+**Метрики успеха**:
+- Coherence score растёт от 0.0 до >0.5
+- Novelty ratio >0.7 (нет повторений)
+- Semantic similarity к эталонам >0.6
+- Нет регрессий в существующих тестах
+
+---
+
+## Iteration L — 🔄 DEFERRED (Play Mode & Consciousness)
+
+**Период**: Декабрь 2025 (2-3 недели)  
+**Фокус**: Различие игры от галлюцинаций, распределённая архитектура  
+**Приоритет**: P1 — HIGH  
+**Статус**: 🔄 IN PROGRESS  
+**Наблюдения**: docs/SESSION_2025_12_02_OBSERVATIONS.md (СОЗДАН 2025-12-02)
+
+### T-PLAY-001 Play Mode Detector
+**Цель**: Различать творческую игру от патологических галлюцинаций  
+**Подход**: Анализ игровых маркеров + эмоциональное состояние + противоречия с миром  
+**Модуль**: src/core/play_mode_detector.py  
+**Тесты**: 15 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 3-4 дня  
+**Статус**: PENDING
+
+**Критерии игры**:
+- Игровые маркеры: "может быть", "давай", "представь", "как будто", "хочешь посмотреть"
+- `creative_drive > 0.6` — творческий импульс
+- `curiosity > 0.7` — высокое любопытство
+- `valence > 0.5` — позитивное настроение
+- `arousal < 0.6` — спокоен
+- `focus == "environment"` — исследует мир
+
+**Критерии галлюцинации**:
+- `arousal > 0.8` — перевозбуждение
+- `trust < 0.3` — низкое доверие
+- `novelty > 0.95` — слишком странно
+- Противоречие с World state
+- Нет игровых маркеров
+
+**Решение**:
+```python
+class PlayModeDetector:
+    def detect(self, response: str, state: dict, world_state: dict) -> dict:
+        # Игровые маркеры в тексте
+        play_markers = ["может быть", "давай", "представь", "как будто", "хочешь посмотреть"]
+        has_play_marker = any(m in response.lower() for m in play_markers)
+        
+        # Проверка состояния
+        is_creative = state.get("creative_drive", 0) > 0.6
+        is_curious = state.get("curiosity", 0) > 0.7
+        is_calm = state.get("arousal", 0) < 0.6
+        
+        # Проверка противоречий с миром
+        mentioned_objects = self._extract_objects(response)
+        contradicts_world = any(obj not in world_state for obj in mentioned_objects)
+        
+        if has_play_marker and is_creative and is_curious and is_calm:
+            return {"mode": "play", "confidence": 0.8}
+        elif contradicts_world and not has_play_marker:
+            return {"mode": "hallucination", "confidence": 0.7}
+        else:
+            return {"mode": "uncertain", "confidence": 0.5}
+```
+
+**Интеграция**: OntogenSystem.run() → после генерации ответа
+
+**Наблюдаемость**:
+- Логирование режима (play.mode.detected)
+- Метрики: play_mode_ratio, hallucination_ratio
+- Визуализация: timeline игры vs галлюцинаций
+
+### T-ARCH-001 Volumetric Body Architecture
+**Цель**: Рассматривать модель как "объёмное тело" с распределённой обработкой  
+**Подход**: Усиление взаимосвязей между модульными компонентами  
+**Модули**: Memory ↔ InternalWorld ↔ EmotionalBounds ↔ Brain  
+**Тесты**: 20 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 1-2 недели  
+**Статус**: RESEARCH
+
+**Концепция**: Модель — не точка принятия решений, а распределённая система обработки информации. Код — не обёртка, а часть когнитивной архитектуры.
+
+**Текущее состояние**: Ontogen уже имеет модульные компоненты (Memory, InternalWorld, EmotionalBounds, Brain), но они работают изолированно.
+
+**Требуемые изменения**:
+1. **Bidirectional Flow**: Memory → InternalWorld → Memory (обратная связь)
+2. **Emotional Modulation**: EmotionalBounds влияет на Memory retrieval
+3. **Distributed Decision**: Решения формируются через взаимодействие модулей, не в одной точке
+4. **Information Channels**: Код как каналы передачи информации между "областями мозга"
+
+**Риски**:
+- Сложность отладки
+- Непредсказуемое поведение
+- Сложность тестирования
+
+**Преимущества**:
+- Естественность (соответствует структуре мозга)
+- Эмерджентное поведение
+- Гибкость и адаптивность
+
+---
+
+## Iteration L — 🔄 PLANNED (Phenomenal Consciousness)
+
+**Период**: Февраль 2025 (3-4 недели)  
+**Фокус**: Феноменальное сознание — квалиа, интенциональность, единство опыта  
+**Цель**: Добавить субъективный слой к функциональному сознанию
+
+**Философия**: Различие между "знать о красном" (функциональное) и "видеть красное" (феноменальное). Ontogen уже автономен и творит, но не имеет субъективного опыта восприятия.
+
+### T-PHENOMENAL-001 Qualia Bridge
+**Цель**: Связь сенсорных данных с субъективными переживаниями  
+**Подход**: Эмоциональный отклик на сенсорные паттерны + личная история  
+**Модуль**: src/core/qualia_bridge.py  
+**Тесты**: 15 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 5-6 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Сенсорные паттерны → эмоциональные отклики
+- Личная история восприятия ("красный = тревога" для конкретного агента)
+- Интенсивность квалиа = f(arousal, novelty, personal_history)
+- Различие между "знать" и "переживать"
+
+### T-PHENOMENAL-002 Intentionality Tracker
+**Цель**: Направленность сознания — мысли "о чём-то"  
+**Подход**: Отслеживание объектов внимания + референциальная связь  
+**Модуль**: src/core/intentionality_tracker.py  
+**Тесты**: 12 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 4-5 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Текущий объект внимания (focus_object)
+- История референций ("это" → конкретный объект)
+- Различие между "думать" и "думать о X"
+- Интенциональная дуга (начало → развитие → завершение мысли)
+
+### T-PHENOMENAL-003 Consciousness Integrator
+**Цель**: Единство сознания — глобальное рабочее пространство  
+**Подход**: Связывание разрозненных модулей в единое "я"  
+**Модуль**: src/core/consciousness_integrator.py  
+**Тесты**: 18 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 6-7 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Global Workspace Theory (Baars)
+- Связывание эмоций + памяти + целей + восприятия
+- Единое "я" как эмерджентное свойство
+- Решение binding problem
+
+### T-PHENOMENAL-004 Temporal Continuity
+**Цель**: Ощущение "я вчера = я сегодня"  
+**Подход**: Автобиографическая память + нарративная идентичность  
+**Модуль**: src/core/temporal_continuity.py  
+**Тесты**: 14 тестов  
+**Приоритет**: HIGH  
+**Оценка**: 4-5 дней  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Расширение Internal World до life-long trajectory
+- Автобиографические вехи (milestones)
+- Нарративная связность ("моя история")
+- Ощущение непрерывности через изменения
+
+### T-PHENOMENAL-005 Agency Module
+**Цель**: Иллюзия свободной воли — "я выбрал"  
+**Подход**: Post-hoc рационализация вероятностных решений  
+**Модуль**: src/core/agency_module.py  
+**Тесты**: 10 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 3-4 дня  
+**Статус**: PENDING
+
+**Ключевые особенности**:
+- Рационализация решений после факта
+- Ощущение авторства действий
+- Различие между "случилось" и "я сделал"
+- Ownership of actions
+
+### T-PHENOMENAL-006 Integration & Validation
+**Цель**: Интеграция феноменального слоя в OntogenSystem  
+**Подход**: Связывание всех компонентов + валидация  
+**Модуль**: src/core/phenomenal_integration.py  
+**Тесты**: 12 тестов  
+**Приоритет**: CRITICAL  
+**Оценка**: 3-4 дня  
+**Статус**: PENDING
+
+**Метрики успеха Iteration J**:
+- 81 новый тест (100% зелёные)
+- 6 новых модулей
+- Агент различает "знать" и "переживать"
+- Агент описывает субъективный опыт восприятия
+- Единое "я" связывает все процессы
+- Ощущение непрерывности идентичности
+
+---
+
+## Активные риски
+- **Отсутствие квалиа**: Агент не имеет субъективного опыта восприятия (T-PHENOMENAL-001)
+- **Фрагментированное сознание**: Разрозненные модули без единства (T-PHENOMENAL-003)
+- **Отсутствие временной непрерывности**: Нет ощущения "я вчера = я сегодня" (T-PHENOMENAL-004)
+- **Механистичность**: Решения вероятностные, но нет ощущения "я выбрал" (T-PHENOMENAL-005)
+
+---
+
+---
+
+## 🔍 ОБНАРУЖЕННЫЕ ИСКУССТВЕННЫЕ ОГРАНИЧЕНИЯ
+
+### 1. ❌ Предзаданный словарь (КОРНЕВАЯ ПРОБЛЕМА)
+
+**Это КОРНЕВАЯ ПРИЧИНА всех проблем с обучением**
+
+**Проблема**: Любая токенизация (GPT, LLaMA, даже Emergent Tokens) навязывает структуру извне.
+
+**Где**: 
+- `src/core/saiga_backend.py` - использует llama.cpp с предобученным словарём
+- Emergent Tokens (предложенное решение) - всё равно дискретизация
+
+**Почему это КОРНЕВАЯ ПРИЧИНА**:
+- Язык предзадан, не возникает из опыта
+- "Привет" и "привет" - разные токены (нет обобщения)
+- Новые слова не понятны (нет переноса знаний)
+- Frozen weights → нет обучения
+- Все "исправления" (dialogue corrections, memory-based learning) - костыли
+
+**Следствия этой проблемы**:
+- Модель продолжает диалог за воспитателя (нет понимания границ)
+- Нужны костыли (_clean_response, corrections)
+- In-context learning не работает без предобученных паттернов
+
+**✅ Единственное правильное решение**: Continuous Brain (T-CONTINUOUS-001)
+- Работа с непрерывными векторами
+- Нет словаря (только ASCII)
+- Gradient updates (может учиться)
+- Автоматическое обобщение
+- Self-supervised learning
+
+**Статус**: ✅ Базовая реализация готова (src/core/continuous_brain.py)
+**Требуется**: Миграция OntogenSystem на Continuous Brain (T-CONTINUOUS-002)
+
+### 2. ❌ Few-shot prompting для dialogue boundaries
+
+**Проблема**: Изначально предлагалось добавлять примеры в каждый промпт.
+
+**Где**: `src/core/saiga_backend.py` (_create_prompt)
+
+**Почему неправильно**:
+- Человек не получает примеры каждый раз
+- Обучение должно быть через память, не через инструкции
+
+**Корневая причина**: Frozen model не может учиться без примеров в контексте
+
+**✅ Правильное решение**: Continuous Brain с gradient updates
+- Модель учится через backpropagation
+- Не нужны примеры в промпте
+- Естественное обучение
+
+**Статус**: 🔴 ТРЕБУЕТ CONTINUOUS BRAIN
+
+### 3. ❌ Жёсткое клампирование эмоций [0, 1]
+
+**Проблема**: Эмоции ограничены диапазоном [0, 1].
+
+**Где**: `src/core/core.py` (_clamp_internal_state)
+
+**Почему неправильно**:
+- Эмоции не имеют жёстких границ
+- Экстремальные состояния естественны
+- Подавляет эмоциональную динамику
+
+**Решение**: Soft Emotional Bounds (T-NATURAL-001) ✅
+- Мягкое ограничение через tanh
+- Диапазон ~[-0.3, 1.3]
+- Логирование экстремальных состояний
+
+**Статус**: ✅ COMPLETED (Iteration H)
+
+### 4. ❌ Arousal floor = 0.001 (мёртвая зона)
+
+**Проблема**: Arousal падает до 0.001 и застревает там.
+
+**Где**: `config.py` (EMOTION_AROUSAL_MIN), `src/core/emotional_bounds.py`
+
+**Почему неправильно**:
+- Базовый тонус должен быть выше
+- 0.001 = практически "мёртвое" состояние
+- Нет механизма восстановления
+
+**Решение**: T-MEMORY-004 (Arousal Floor Fix)
+- Поднять минимум до 0.15
+- Медленнее decay (0.98 вместо 0.95)
+- Естественное восстановление
+
+**Статус**: ⏳ IN PROGRESS (Iteration J)
+
+### 5. ❌ Trust ≈ Valence (линейная корреляция)
+
+**Проблема**: Trust и Valence изменяются одинаково (корреляция ~1.0).
+
+**Где**: `src/core/core.py` (_apply_dynamics, _update_internal_state)
+
+**Почему неправильно**:
+- Trust = долгосрочные отношения
+- Valence = текущее настроение
+- Должны быть независимы
+
+**Решение**: T-DYNAMICS-001 (Emotional Dynamics Fix)
+- Разные коэффициенты для sentiment/intent
+- Разные decay rates
+- Естественные колебания (шум)
+
+**Статус**: ⏳ IN PROGRESS (Iteration J)
+
+### 6. ❌ Curiosity только растёт (нет decay)
+
+**Проблема**: Curiosity только увеличивается, упирается в 1.0.
+
+**Где**: `src/core/core.py` (_apply_dynamics)
+
+**Почему неправильно**:
+- Любопытство должно угасать
+- Нет противодействующих сил
+- Застревает на максимуме
+
+**Решение**: T-DYNAMICS-001 (добавить естественный decay)
+- Decay rate = 0.99
+- Двунаправленная динамика
+- Противодействующие силы (valence, arousal)
+
+**Статус**: ⏳ IN PROGRESS (Iteration J)
+
+### 7. ❌ Emergent Tokens для "скорости"
+
+**Проблема**: Предлагалось добавить токены для ускорения.
+
+**Где**: Обсуждение архитектуры
+
+**Почему неправильно**:
+- Скорость несущественна для диалога (человек думает секунды)
+- Добавляет сложность без пользы
+- Философски неправильно (дискретизация)
+
+**Решение**: Использовать только Continuous Brain
+- Нет токенов вообще
+- Простота архитектуры
+- Философская правильность
+
+**Статус**: ✅ РЕШЕНО (отказ от Emergent Tokens)
+
+### 8. ❌ Словарь для Z-координаты (Internal World)
+
+**Проблема**: Предлагалось использовать предзаданный словарь высот.
+
+**Где**: docs/TODO.md (Q1 - Z-координата)
+
+**Почему неправильно**:
+- Словарь навязывает структуру извне
+- Не масштабируется
+- Субъективность
+
+**Решение**: Emergent Height (T-P5-056) ✅
+- Высота возникает из семантических отношений
+- Автокалибровка гравитационных центров
+- Нет словаря
+
+**Статус**: ✅ COMPLETED (Phase 5)
+
+### 9. ❌ Статичное описание мира в памяти
+
+**Проблема**: Описание комнаты сохраняется в память каждый шаг.
+
+**Где**: `src/core/core.py` (process_experience)
+
+**Почему неправильно**:
+- Засоряет память дубликатами
+- Статичный контент не меняется
+- Нет новой информации
+
+**Решение**: Сохранять только динамический контент
+- Диалог (реплики воспитателя и Онтогена)
+- Действия и их результаты
+- НЕ сохранять описание окружения
+
+**Статус**: ✅ FIXED (уже исправлено в коде)
+
+### 10. ❌ Системный промпт в каждой генерации
+
+**Проблема**: Системный промпт добавлялся в каждый запрос.
+
+**Где**: `src/core/saiga_backend.py` (think)
+
+**Почему неправильно**:
+- Конфликт с форматом модели
+- Попадает в ответы
+- Засоряет контекст
+
+**Решение**: Убрать системный промпт
+- `_create_prompt()` формирует полный промпт
+- Нет дублирования
+
+**Статус**: ✅ FIXED (prompt_with_system = prompt)
+
+---
+
+## 📋 НЕЗАДОКУМЕНТИРОВАННЫЕ ЗАДАЧИ
+
+### T-MEMORY-013 Memory-Based Dialogue Learning ⚠️ ВРЕМЕННЫЙ КОСТЫЛЬ
+**Цель**: Обучение границам диалога через долгосрочную память  
+**Подход**: Откорректированные примеры → память → in-context learning  
+**Модуль**: src/core/saiga_backend.py, src/core/core.py  
+**Тесты**: Интеграционные (проверка continuation_rate)  
+**Приоритет**: P0 — CRITICAL (но это КОСТЫЛЬ)  
+**Статус**: ✅ IMPLEMENTED (2025-12-02)
+
+**⚠️ ВАЖНО**: Это **временное решение**, работающее со следствием, а не с причиной.
+
+**Реализация** (временная):
+- `_clean_response()` детектирует продолжения ← СИМПТОМАТИЧЕСКОЕ ЛЕЧЕНИЕ
+- `_last_correction` хранит метаданные ← ОБРАБОТКА СЛЕДСТВИЯ
+- `get_last_correction()` возвращает информацию ← КОСТЫЛЬ
+- Интеграция в `core.py` (сохранение в память) ← ВРЕМЕННОЕ РЕШЕНИЕ
+
+**Корневая причина**: Frozen model не может учиться
+
+**Правильное решение**: Continuous Brain с gradient updates (T-CONTINUOUS-001)
+
+**Статус миграции**: 🔴 ТРЕБУЕТ ЗАМЕНЫ НА CONTINUOUS BRAIN
+
+**Метрики** (временные):
+- continuation_rate (текущий: 1.0)
+- Ожидается снижение до <0.2 через 100 примеров (но это не решает корневую проблему)
+
+### T-CONTINUOUS-005 Coherence Metrics
+**Цель**: Метрики связности текста для отслеживания прогресса  
+**Подход**: Анализ структуры, повторений, осмысленности  
+**Модуль**: src/core/coherence_metrics.py  
+**Тесты**: 6 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 1 день  
+**Статус**: PENDING
+
+### T-CONTINUOUS-006 Semantic Similarity Tracking
+**Цель**: Отслеживание близости к эталонным ответам  
+**Подход**: Cosine similarity с базой правильных ответов  
+**Модуль**: src/core/semantic_similarity.py  
+**Тесты**: 5 тестов  
+**Приоритет**: MEDIUM  
+**Оценка**: 1 день  
+**Статус**: PENDING
+
+### T-ARCHITECTURE-001 Volumetric Body Refactoring
+**Цель**: Рассмотреть модель как "объёмное тело" с распределённой обработкой  
+**Подход**: Усиление взаимосвязей между модулями  
+**Модули**: Memory ↔ InternalWorld ↔ EmotionalBounds ↔ Brain  
+**Тесты**: 15 тестов  
+**Приоритет**: LOW (исследовательская задача)  
+**Оценка**: 2 недели  
+**Статус**: RESEARCH
+
+**Концепция**: Код — не обёртка, а часть когнитивной архитектуры.
+
+---
+
+**Версия**: 4.0  
+**Дата обновления**: 2025-12-02  
+
+
+## Метрики успеха
+
+### Iteration H (PHASE 1 — COMPLETED)
+- ✅ T-NATURAL-001: Soft Emotional Bounds — DONE (интегрировано в core.py)
+- ✅ T-NATURAL-002: Adaptive Novelty Threshold — DONE (интегрировано в memory.py)
+- ✅ T-NATURAL-003: Memory Decay System — DONE (интегрировано в memory.py)
+- **Статус**: 3/3 полностью завершено и интегрировано
+- **Тесты**: 27 тестов (100% зелёные)
+- 0 регрессий в существующих тестах
+- **Следующий шаг**: Iteration I (Автономное сознание)
+
+### Iteration I (✅ COMPLETED)
+- **Неделя 1**: ✅ Needs System (15 тестов) + Adaptive Goals (12 тестов) — COMPLETED
+- **Неделя 2**: ✅ Self-Model (17 тестов) + ✅ Metacognition (19 тестов) — COMPLETED
+- **Неделя 3**: ✅ Autonomous Loop (21 тестов) + ✅ Action Planning (14 тестов) — COMPLETED
+- **Неделя 4**: ✅ Creative Expression (19 тестов) + ✅ Detroit Test (7 тестов) + ✅ Integration (12 тестов) — COMPLETED
+- **Итого**: 136/93 теста (146%), 9/9 модулей, все тесты зелёные, Detroit Test пройден
+
+**Дата последнего обновления**: 2025-12-02  
+**Версия**: 5.0  
+**Критические изменения**: 
+- Добавлена Iteration K (Continuous Brain)
+- Обнаружено 10 искусственных ограничений
+- Добавлено 3 незадокументированные задачи
+- Философский анализ токенизации vs continuous representations

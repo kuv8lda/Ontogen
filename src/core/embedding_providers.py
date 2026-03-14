@@ -22,7 +22,7 @@ class HashEmbeddingProvider:
     NOT semantic; only for tests, degraded mode, or feature gates.
     Produces fixed-length vector of floats in [0,1].
     """
-    def __init__(self, size: int = 32):
+    def __init__(self, size: int = 384):
         self.size = int(size)
         if self.size <= 0:
             raise ValueError('size must be > 0')

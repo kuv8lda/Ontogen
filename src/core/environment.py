@@ -6,7 +6,7 @@ class World:
             "current_room": "room_1",
             "rooms": {
                 "room_1": {
-                    "description": "Ты в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.",
+                    "description": "Я в белой комнате с мягким светом. В углу стоит деревянный стол, на полу лежит мягкий ковёр.",
                     "objects": {
                         "table": {
                             "type": "furniture", 
@@ -35,24 +35,24 @@ class World:
         
         self.action_results = {
             "look_default": [
-                "Ты внимательно осматриваешь окружающее пространство.",
-                "Твой взгляд скользит по комнате.",
-                "Ты изучаешь то, что тебя окружает."
+                "Я внимательно осматриваю окружающее пространство.",
+                "Мой взгляд скользит по комнате.",
+                "Я изучаю то, что меня окружает."
             ],
             "take_success": [
-                "Ты берёшь {item}.",
-                "Ты аккуратно поднимаешь {item}.",
-                "{item} теперь у тебя."
+                "Я беру {item}.",
+                "Я аккуратно поднимаю {item}.",
+                "{item} теперь у меня."
             ],
             "take_fail": [
-                "Ты не можешь взять {item}.",
+                "Я не могу взять {item}.",
                 "{item} нельзя взять.",
                 "Это не получается взять."
             ],
             "interact_success": [
-                "Ты взаимодействуешь с {item}.",
-                "Ты исследуешь {item}.",
-                "Ты обращаешь внимание на {item}."
+                "Я взаимодействую с {item}.",
+                "Я исследую {item}.",
+                "Я обращаю внимание на {item}."
             ]
         }
 
@@ -81,7 +81,7 @@ class World:
                 held_items.append(obj_name)
         
         if held_items:
-            observation += "Ты держишь: " + ", ".join(held_items) + ".\n"
+            observation += "Я держу: " + ", ".join(held_items) + ".\n"
         
         return observation.strip()
 
@@ -109,7 +109,7 @@ class World:
                     room["objects"]["apple"]["location"] = "held by ontogen"
                     result = random.choice(self.action_results["take_success"]).format(item="яблоко")
                 else:
-                    result = "Ты уже держишь яблоко."
+                    result = "Я уже держу яблоко."
             else:
                 result = random.choice(self.action_results["take_fail"]).format(item="это")
                 
@@ -118,17 +118,17 @@ class World:
                 if room["objects"]["apple"]["held"]:
                     room["objects"]["apple"]["held"] = False
                     room["objects"]["apple"]["location"] = "on table"
-                    result = "Ты кладёшь яблоко на стол."
+                    result = "Я кладу яблоко на стол."
                 else:
-                    result = "Ты не держишь яблоко."
+                    result = "Я не держу яблоко."
             else:
-                result = "Ты не можешь положить это."
+                result = "Я не могу положить это."
                 
         elif any(word in action_text for word in ["взаимод", "использ", "interact", "use"]):
             result = random.choice(self.action_results["interact_success"]).format(item="объект")
             
         else:
-            result = "Ты пытаешься это сделать, но результат не очевиден."
+            result = "Я пытаюсь это сделать, но результат не очевиден."
         
         return result
 

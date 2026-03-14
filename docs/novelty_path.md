@@ -9,12 +9,23 @@
 - (b) влияния на внутреннее состояние (curiosity / dopaminic proxies / intrinsic reward);
 - (c) диагностического наблюдения (novelty vs trust/valence, корреляции).
 
-## Источники новизны
+## Источники новизны (T-P4-040: Enhanced Fallback Chain)
 Порядок деградации (fail-soft):
-1. Semantic / Provider embeddings (SentenceTransformer или EmbeddingProvider порт) — при достаточном количестве документов и доступной модели.
-2. TF-IDF индекс (лёгкий путь, всегда предпочтительно как fallback).
-3. Если нет документов: возвращаем 1.0 (первое знание всегда максимально новое).
-4. При любой внутренней ошибке конкретного пути — безопасное значение 0.0 и логирование warning.
+1. **Semantic / Provider embeddings** (SentenceTransformer или EmbeddingProvider порт) — при достаточном количестве документов и доступной модели. Контролируется мастер-флагом `ONT_ENABLE_SEMANTIC_EMB`.
+2. **TF-IDF индекс** (лёгкий путь, всегда предпочтительно как fallback).
+3. **Provider** (альтернативный embedding provider, если настроен).
+4. **0.0** — если все пути недоступны или отключены.
+5. Если нет документов: возвращаем 1.0 (первое знание всегда максимально новое).
+
+**Логирование fallback**: Каждый переход между путями логируется с причиной:
+```json
+{
+  "event": "novelty.fallback",
+  "from_path": "semantic",
+  "to_path": "tfidf",
+  "reason": "semantic_error: RuntimeError"
+}
+```
 
 ## Интерфейсы
 Основной публичный метод: `Memory.get_novelty(query_text: str, prefer: str='auto', n_results: int=3) -> float`.
@@ -34,6 +45,7 @@
 ## Конфигурационные флаги
 | Флаг | Назначение | Тип | Default |
 |------|------------|-----|---------|
+| `ONT_ENABLE_SEMANTIC_EMB` | **Мастер-флаг semantic пути (T-P4-040)** | bool | 1 |
 | `ONT_MEMORY_TFIDF_ENABLED` | Включение TF-IDF пути | bool | 1 |
 | `ONT_MEMORY_TFIDF_BACKGROUND_REBUILD` | Фоновая перестройка индекса | bool | 0 |
 | `ONT_MEMORY_TFIDF_EAGER_BUILD` | Ранняя перестройка при старте | bool | 0 |
@@ -46,6 +58,19 @@
 | `ONT_MEMORY_STORE_MIN_NOVELTY` | Порог сохранения новой памяти | float | 0.02 |
 | `ONT_NOVELTY_CURIOSITY_GAIN` | Коэффициент влияния novelty на рост curiosity | float | 0.1 |
 
+### T-P4-040: Centralized Semantic Control
+Флаг `ONT_ENABLE_SEMANTIC_EMB` обеспечивает централизованное управление semantic путём:
+- **Enabled (1)**: Semantic путь доступен если установлен SentenceTransformer или EmbeddingProvider
+- **Disabled (0)**: Semantic путь полностью отключён, fallback начинается с TF-IDF
+
+Использование:
+```python
+from src.core import feature_flags
+if feature_flags.enable_semantic_emb():
+    # Semantic path will be attempted
+    pass
+```
+
 ## Устойчивость
 - Все rebuild обёрнуты в try/except, ошибки не рушат цикл.
 - TF-IDF rebuild имеет cooldown и lock для предотвращения thrash.
@@ -56,7 +81,9 @@
 События (structured logging):
 - `tfidf.rebuild.start` / `tfidf.rebuild.success` / `tfidf.rebuild.fail`
 - `semantic.rebuild.success` / `semantic.rebuild.fail` / `semantic.rebuild.flagged`
-- `novelty.latency.{tfidf|semantic|blend}` каждые N вызовов (`MEMORY_NOVELTY_LATENCY_LOG_EVERY`).
+- `novelty.latency.{tfidf|semantic|blend}` каждые N вызовов (`MEMORY_NOVELTY_LATENCY_LOG_EVERY`)
+- **`novelty.fallback`** (T-P4-040) — переход между путями с причиной
+- **`novelty.path.disabled`** (T-P4-040) — путь отключён мастер-флагом
 
 Рекомендуемая агрегация: среднее и медиана novelty по окну (реализовано в metrics.aggregate).
 
@@ -79,6 +106,18 @@
 - Выделение MemoryAdapter (порт) для TF-IDF / semantic стратегий.
 - Подключение альтернативных векторов (BM25, SPLADE) за флагами.
 - Хранение precomputed новизны при добавлении документа (для ретроспективного анализа первого появления паттерна).
+
+## T-P4-040: Тестирование
+Тесты fallback chain и централизованного управления:
+- `tests/test_semantic_fallback.py` — полный набор тестов
+  - `test_semantic_fallback_chain` — проверка цепочки fallback
+  - `test_semantic_partial_failure` — частичные отказы путей
+  - `test_semantic_flag_disables_path` — управление мастер-флагом
+  - `test_semantic_error_fallback_to_tfidf` — обработка ошибок
+  - `test_both_paths_fail_returns_zero` — полный отказ
+  - `test_fallback_logging` — проверка логирования
+  - `test_empty_memory_returns_one` — пустая память
+  - `test_prefer_tfidf_ignores_semantic` — режимы prefer
 
 ## Применение к внутреннему состоянию
 Сейчас novelty влияет на рост curiosity как: `curiosity += novelty * NOVELTY_CURIOSITY_GAIN` (с клэмпом итогового значения в [0,1]).

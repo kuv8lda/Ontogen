@@ -16,7 +16,7 @@ from src.core.embedding_providers import HashEmbeddingProvider
 
 def debug_embeddings():
     # Создаём провайдер и память
-    provider = HashEmbeddingProvider(size=32)
+    provider = HashEmbeddingProvider(size=384)
     memory = Memory(embedding_provider=provider)
     
     # Получаем все данные напрямую из ChromaDB

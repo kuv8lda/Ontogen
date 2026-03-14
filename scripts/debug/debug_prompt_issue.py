@@ -16,7 +16,7 @@ def main():
         from core.embedding_providers import HashEmbeddingProvider
         
         # Инициализируем память
-        emb_provider = HashEmbeddingProvider(size=32)
+        emb_provider = HashEmbeddingProvider(size=384)
         memory = Memory(embedding_provider=emb_provider)
         
         print(f"📊 Количество документов в памяти: {memory.get_memory_count()}")

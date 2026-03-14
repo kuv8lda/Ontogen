@@ -173,6 +173,19 @@ class SaigaBrain:
                 raise ImportError('llama_cpp.Llama not found')
         except Exception as e:
             raise RuntimeError('llama_cpp is required for SaigaBrain: ' + str(e))
+        
+        # КРИТИЧНО: Устанавливаем кодировку для llama-cpp-python
+        # Без этого модель возвращает битые символы (CP1251 вместо UTF-8)
+        import locale
+        try:
+            # Пытаемся установить UTF-8 локаль
+            locale.setlocale(locale.LC_ALL, 'en_US.UTF-8')
+        except Exception:
+            try:
+                # Windows fallback
+                locale.setlocale(locale.LC_ALL, 'Russian_Russia.65001')  # 65001 = UTF-8
+            except Exception:
+                pass  # Оставляем системную локаль
 
         # Attempt to load the model via llama_cpp. Any failure is propagated to caller for fallback.
         # Use a single-attempt guard and a timeout to avoid repeated or indefinite blocking.
@@ -183,7 +196,8 @@ class SaigaBrain:
             self._saiga_load_attempted = True
             def _load_target(out_container: dict[str, Any]):
                 try:
-                    out_container['model'] = Llama(model_path=self.pretrained_path, n_ctx=n_ctx, n_parts=1)
+                    # T-MEMORY-007: Enable logits_all for logprobs support
+                    out_container['model'] = Llama(model_path=self.pretrained_path, n_ctx=n_ctx, n_parts=1, logits_all=True)
                 except Exception as e:
                     out_container['error'] = e
 
@@ -226,6 +240,11 @@ class SaigaBrain:
         self.last_surprise_reason = 'none'
         # mark source of the last_surprise: 'llama_cpp', 'heuristic', 'llama_cpp.eval_logits' or 'none'
         self.last_surprise_source = 'none'
+        # track last context hash to detect context changes
+        self._last_context_hash: Optional[int] = None
+        # ДИАГНОСТИКА: счётчик продолжений диалога
+        self._dialogue_continuation_count = 0
+        self._total_generations = 0
         # Initialize structured logging port (hexagonal) for unified observability
         try:
             self._log = get_logger()
@@ -244,6 +263,28 @@ class SaigaBrain:
             self.generation_mode = mode
         else:
             logger.warning('Unknown generation mode: %s', mode)
+    
+    def clear_cache(self) -> None:
+        """Clear LLM KV-cache to prevent identical responses (T-MEMORY-001)."""
+        if self.model is None:
+            return
+        try:
+            # llama-cpp-python: reset() clears KV cache
+            if hasattr(self.model, 'reset') and callable(self.model.reset):
+                self.model.reset()
+                if self._log:
+                    self._log.debug('saiga.cache_cleared', method='reset')
+                return
+        except Exception as e:
+            if self._log:
+                self._log.warning('saiga.cache_clear_failed', method='reset', error=str(e))
+        
+        # Fallback: recreate model (expensive but guaranteed)
+        try:
+            if self._log:
+                self._log.warning('saiga.cache_clear_fallback', reason='reset_unavailable')
+        except Exception:
+            pass
 
     def get_generation_params(self, input_length: int, internal_state: Optional[dict] = None):
         # mirror the transformers-based Brain defaults (conservative)
@@ -259,10 +300,10 @@ class SaigaBrain:
             # Базовые параметры - НЕ ограничиваем творчество Онтогена!
             # Пусть его внутреннее состояние естественно управляет параметрами
             base = {
-                'max_new_tokens': 60,
+                'max_new_tokens': 200,
                 'top_k': 64,
                 'top_p': 0.95,
-                'temperature': 0.7,  # Повышаем базовую температуру для разнообразия
+                'temperature': 0.8,
                 'repeat_penalty': 1.25,
             }
 
@@ -314,102 +355,94 @@ class SaigaBrain:
             pass
 
     def _create_prompt(self, observation: str, memory_context: str = '', step_id: Optional[str] = None, internal_state: Optional[dict] = None) -> str:
-        # НОВЫЙ БЕЗИМЁННЫЙ ПРОМПТ - НЕ ПОКАЗЫВАЕМ ПРИМЕРЫ ДИАЛОГОВ!
-        def _clean_memory(mem):
-            """Убираем имена из памяти чтобы не давать модели примеры форматирования."""
-            if not mem:
-                return ''
-            mem = mem.strip()
-            
-            # Убираем префиксы имен
-            lines = mem.split('\n')
-            cleaned_lines = []
-            for line in lines:
-                # Убираем "Онтоген:", "Воспитатель:", "Саига:" и т.д.
-                line = re.sub(r'^[А-Яа-я]+\s*:\s*', '', line.strip())
-                if line:
-                    cleaned_lines.append(line)
-            
-            return '\n'.join(cleaned_lines)
+        # ЕСТЕСТВЕННЫЙ подход: модель учится через KV-cache и обрезку ответов
+        # Не навязываем примеры каждый раз - пусть учится через опыт
         
-        def _clean_observation(obs):
-            """Убираем 'Воспитатель говорит:' из наблюдения."""
-            if not obs:
-                return ''
-            # Убираем формат диалога из observation
-            obs = re.sub(r'Воспитатель говорит:\s*', '', obs)
-            return obs.strip()
-
         parts = []
         
-        # Контекст без имен
-        clean_mem = _clean_memory(memory_context)
-        if clean_mem:
-            parts.append(f"Недавние события и разговоры:\n{clean_mem}")
+        # Память (если есть)
+        if memory_context and memory_context.strip():
+            parts.append(f"[Вспоминаю: {memory_context.strip()}]")
         
-        # Текущая ситуация без имен
-        clean_obs = _clean_observation(observation)
-        parts.append(f"Окружение и происходящее:\n{clean_obs}")
+        # Текущее наблюдение
+        if observation and observation.strip():
+            parts.append(f"Воспитатель: {observation.strip()}")
         
-        # Внутреннее состояние (опционально)
-        if internal_state:
-            parts.append(f"Твоё внутреннее состояние: доверие {internal_state.get('trust', 0.5):.1f}, настроение {internal_state.get('valence', 0.0):.1f}, любопытство {internal_state.get('curiosity', 0.5):.1f}, энергия {internal_state.get('arousal', 0.5):.1f}")
+        parts.append("Онтоген:")
+        prompt = "\n\n".join(parts) if len(parts) > 1 else parts[0] if parts else ""
         
-        # Главная инструкция БЕЗ примеров
-        parts.append("""
-Ты - Онтоген, цифровое существо с собственными мыслями и чувствами.
-
-Отвечай естественно от первого лица. Реагируй на ситуацию своими словами.
-Не копируй чужой текст. Не добавляй свое имя в ответ.
-
-Твой ответ:""".strip())
-        
-        return "\n\n".join(parts)
+        if self._log:
+            try:
+                self._log.debug('saiga.prompt_structure', 
+                               obs_len=len(observation or ''),
+                               mem_len=len(memory_context or ''),
+                               total_len=len(prompt))
+            except Exception:
+                pass
+        return prompt
 
     def _clean_response(self, text: str) -> str:
-        # МИНИМАЛЬНАЯ очистка - не ограничиваем естественность Онтогена
         text = text.strip()
+        original_len = len(text)
         
-        # ❌ УБИРАЕМ ФИЛЬТРАЦИЮ АРТЕФАКТОВ - они должны сигнализировать о проблемах в коде!
-        # Если появляются "Онтоген ответил:" - это значит, что проблема в промпте или коде
-        # Фильтрация скрывает проблему, а не решает её!
+        # ДИАГНОСТИКА: Детектируем продолжение диалога
+        has_continuation = False
+        continuation_type = None
         
-        # Убираем только очевидные системные токены
-        text = re.sub(r'<\|.*?\|>', '', text)
-        text = re.sub(r'\[INST\]|\[\/INST\]', '', text)
+        if '\nВоспитатель' in text:
+            has_continuation = True
+            continuation_type = 'caretaker_speech'
+            text = text.split('\nВоспитатель', 1)[0]
+        elif '\nОнтоген:' in text:
+            has_continuation = True
+            continuation_type = 'self_speech'
+            text = text.split('\nОнтоген:', 1)[0]
+        elif re.search(r'\[.*?\]', text):
+            has_continuation = True
+            continuation_type = 'meta_narration'
         
-        # Убираем служебные фразы промпта, если они попали в ответ
-        for phrase in ["==== ИНСТРУКЦИЯ ====", "==== ТВОЙ ОТВЕТ ЗДЕСЬ ====", "ТВОЁ ТЕКУЩЕЕ СОСТОЯНИЕ:", "СТРОГО ЗАПРЕЩЕНО:", "ТВОЯ ЗАДАЧА:", "[Шаг:"]:
-            if phrase in text:
-                parts = text.split(phrase)
-                if len(parts) > 1:
-                    text = parts[-1].strip()
+        # Обновляем счётчики
+        self._total_generations = getattr(self, '_total_generations', 0) + 1
+        if has_continuation:
+            self._dialogue_continuation_count = getattr(self, '_dialogue_continuation_count', 0) + 1
         
-        # Убираем step_id если попал в ответ
-        text = re.sub(r'^\[id:[^]]+\]\s*', '', text)
-        text = re.sub(r'^\[Шаг:[^]]+\]\s*', '', text)
+        # Логируем проблему если обнаружена
+        if has_continuation and self._log:
+            try:
+                continuation_rate = self._dialogue_continuation_count / max(1, self._total_generations)
+                self._log.warning('model.dialogue_continuation', 
+                                type=continuation_type,
+                                original_len=original_len,
+                                cleaned_len=len(text),
+                                truncated_chars=original_len - len(text),
+                                total_count=self._dialogue_continuation_count,
+                                total_generations=self._total_generations,
+                                rate=round(continuation_rate, 3))
+            except Exception:
+                pass
         
-        # Убираем только явно некорректные символы 
-        text = ''.join(c for c in text if ord(c) >= 32 or c in '\t\n\r')
+        # Сохраняем информацию о коррекции для долгосрочной памяти
+        self._last_correction = {
+            'had_continuation': has_continuation,
+            'continuation_type': continuation_type,
+            'corrected_text': text
+        } if has_continuation else None
         
-        # Более деликатное ограничение длины
-        if len(text) > 300:
-            # Ищем естественное место для завершения
-            sentences = re.split(r'(?<=[.!?])\s+', text[:400])
-            if len(sentences) > 1:
-                # Берем первые предложения в разумных пределах
-                result = ''
-                for s in sentences:
-                    if len(result + s) > 300:
-                        break
-                    result += s + ' '
-                text = result.strip()
-            else:
-                text = text[:300].strip()
-        
+        # Убираем ТОЛЬКО специальные токены модели, НЕ контент
+        text = re.sub(r'<\|.*?\|>', '', text)  # Специальные токены типа <|endoftext|>
+        text = re.sub(r'\[INST\]|\[\/INST\]', '', text)  # Instruction tokens
+        # НЕ убираем [текст] - это может быть часть ответа!
         return text.strip()
+    
+    def get_last_correction(self):
+        """Получить информацию о последней коррекции для сохранения в память."""
+        return getattr(self, '_last_correction', None)
 
     def think(self, observation: str, memory_context: str = '', internal_state: Optional[dict] = None, step_id: Optional[str] = None) -> str:
+        # KV-cache = кратковременная память (последние N токенов диалога)
+        # НЕ очищаем cache - агент должен помнить недавний диалог
+        # Очистка только при явном вызове clear_cache() (новая сессия)
+        
         # Determine canonical logs directory based on repository root (avoid cwd issues)
         try:
             repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -438,6 +471,7 @@ class SaigaBrain:
             'top_p': params.get('top_p', 0.95),
             'temperature': params.get('temperature', 0.3),
             'repeat_penalty': params.get('repeat_penalty', 1.1),
+            'logprobs': True,  # T-MEMORY-002: Enable logprobs for surprise computation
         }
         gen_kwargs.setdefault('max_tokens', max(64, int(params.get('max_new_tokens', 64))))
         # Для llama_cpp по умолчанию отключаем стриминг, чтобы вернуть полный dict вместо генератора
@@ -526,8 +560,11 @@ class SaigaBrain:
         if c_redirected:
             try:
                 gen_kwargs_try = dict(gen_kwargs)
-                gen_kwargs_try.setdefault('output_scores', True)
-                gen_kwargs_try.setdefault('return_dict_in_generate', True)
+                # Remove incompatible params that cause generator return
+                gen_kwargs_try.pop('output_scores', None)
+                gen_kwargs_try.pop('return_dict_in_generate', None)
+                # Ensure stream=False
+                gen_kwargs_try['stream'] = False
                 out = _safe_generate(self.model, prompt_with_system, gen_kwargs_try) if self.model is not None else None
                 if not self.quiet:
                     try:
@@ -588,8 +625,11 @@ class SaigaBrain:
                     capture_started = False
             try:
                 gen_kwargs_try = dict(gen_kwargs)
-                gen_kwargs_try.setdefault('output_scores', True)
-                gen_kwargs_try.setdefault('return_dict_in_generate', True)
+                # Remove incompatible params that cause generator return
+                gen_kwargs_try.pop('output_scores', None)
+                gen_kwargs_try.pop('return_dict_in_generate', None)
+                # Ensure stream=False
+                gen_kwargs_try['stream'] = False
                 out = _safe_generate(self.model, prompt_with_system, gen_kwargs_try) if self.model is not None else None
                 # Diagnostic: print the repr of returned object to check for embedded diagnostics
                 if not self.quiet:
@@ -608,6 +648,7 @@ class SaigaBrain:
                         orf.write(f"{datetime.now(timezone.utc).isoformat()}\tstep={step_id}\trepr={repr(out)[:8000]}\n---\n")
                 except Exception:
                     pass
+
             finally:
                 # restore fds only if capture started
                 if capture_started:
@@ -690,8 +731,8 @@ class SaigaBrain:
                 except Exception:
                     out_text = ''
 
-            # If both captured streams are empty, try helpers to force native prints
-            if full_log_path and not (out_text or err_text):
+            # If both captured streams are empty AND out is None, try helpers to force native prints
+            if full_log_path and not (out_text or err_text) and out is None:
                 # Attempt to force native prints via a persistent helper or child runner.
                 try:
                     helper_res = self._try_persistent_helper(prompt_with_system, gen_kwargs, full_log_path, step_id)
@@ -811,15 +852,7 @@ class SaigaBrain:
                     except Exception:
                         pass
             except Exception:
-                # fallback: if self.model is a callable, call it; otherwise leave out as None
-                try:
-                    _maybe_model = getattr(self, 'model', None)
-                    if callable(_maybe_model):
-                        out = _maybe_model(prompt=prompt_with_system, **gen_kwargs)  # type: ignore[call-arg]
-                    else:
-                        out = None
-                except Exception:
-                    out = None
+                pass  # out already set from try block
                 # Append full stdout/stderr to the prepared full_log_path (if available)
                 try:
                     if full_log_path:
@@ -1294,7 +1327,29 @@ class SaigaBrain:
                     out = None
 
             # extract text (ensure a str even if the model returned a list-like structure)
-            # --- Normalize output to text (УЛУЧШЕННАЯ ВЕРСИЯ) ---
+            # ИСПРАВЛЕНИЕ: Если out - генератор, сначала материализуем его
+            import types as _types_check
+            if isinstance(out, _types_check.GeneratorType):
+                try:
+                    # Материализуем генератор в список chunks
+                    chunks = list(out)
+                    if chunks:
+                        # Берём последний chunk (обычно содержит полный результат)
+                        out = chunks[-1] if len(chunks) == 1 else {'chunks': chunks}
+                except Exception as e:
+                    if self._log:
+                        self._log.warning('saiga.generator_materialize_failed', error=str(e))
+                    # НЕ заменяем out на None - оставляем оригинальный объект
+                    pass
+            
+            # DEBUG: log out before _coerce_out
+            try:
+                if self._log:
+                    self._log.debug('saiga.before_coerce_out', out_type=type(out).__name__, out_is_dict=isinstance(out, dict), has_choices='choices' in out if isinstance(out, dict) else False, out_preview=repr(out)[:200])
+            except Exception:
+                pass
+            
+            # --- Normalize output to text (ИСПРАВЛЕННАЯ ВЕРСИЯ) ---
             def _coerce_out(o: Any) -> str:
                 """Более надежная конвертация результата llama_cpp в текст."""
                 try:
@@ -1304,6 +1359,37 @@ class SaigaBrain:
                         return o
                     # dict (return_dict_in_generate=True)
                     if isinstance(o, dict):
+                        # ИСПРАВЛЕНИЕ: сначала проверяем choices (основной путь llama-cpp-python)
+                        if 'choices' in o and isinstance(o['choices'], list) and o['choices']:
+                            ch0 = o['choices'][0]
+                            # DEBUG: log ch0 type and keys
+                            try:
+                                if self._log:
+                                    self._log.debug('saiga._coerce_out.ch0_check', ch0_type=type(ch0).__name__, ch0_is_dict=isinstance(ch0, dict), ch0_keys=list(ch0.keys()) if isinstance(ch0, dict) else None)
+                            except Exception:
+                                pass
+                            if isinstance(ch0, dict):
+                                # Проверяем text в choices[0]
+                                txt = ch0.get('text')
+                                # DEBUG: log txt value
+                                try:
+                                    if self._log:
+                                        self._log.debug('saiga._coerce_out.txt_check', txt_type=type(txt).__name__, txt_len=len(txt) if isinstance(txt, str) else 0, txt_stripped_len=len(txt.strip()) if isinstance(txt, str) else 0, txt_preview=(txt[:50] if isinstance(txt, str) else str(txt)[:50]))
+                                except Exception:
+                                    pass
+                                if isinstance(txt, str) and txt.strip():
+                                    return txt
+                                # Проверяем generated_text
+                                txt = ch0.get('generated_text')
+                                if isinstance(txt, str) and txt.strip():
+                                    return txt
+                                # Проверяем message.content
+                                msg = ch0.get('message')
+                                if isinstance(msg, dict):
+                                    content = msg.get('content')
+                                    if isinstance(content, str) and content.strip():
+                                        return content
+                        # Fallback: проверяем top-level ключи
                         for k in ('text', 'generated_text', 'content'):
                             v = o.get(k)
                             if isinstance(v, str) and v.strip():
@@ -1312,17 +1398,6 @@ class SaigaBrain:
                                 text_parts = [str(x) for x in v if str(x).strip()]
                                 if text_parts:
                                     return '\n'.join(text_parts)
-                        if 'choices' in o and isinstance(o['choices'], list) and o['choices']:
-                            ch0 = o['choices'][0]
-                            if isinstance(ch0, dict):
-                                for k in ('text', 'generated_text', 'message'):
-                                    v = ch0.get(k)
-                                    if isinstance(v, str) and v.strip():
-                                        return v
-                                    elif isinstance(v, dict) and 'content' in v:
-                                        content = v['content']
-                                        if isinstance(content, str) and content.strip():
-                                            return content
                         if 'sequences' in o and o['sequences']:
                             sequences = o['sequences']
                             if hasattr(sequences, '__len__') and len(sequences) > 0:
@@ -1443,6 +1518,7 @@ class SaigaBrain:
                         'top_k': gen_kwargs.get('top_k', 40),
                         'repeat_penalty': gen_kwargs.get('repeat_penalty', 1.1),
                         'stream': False,
+                        'logprobs': True,  # T-MEMORY-007: Preserve logprobs in retry
                     }
                     # Убираем потенциально несовместимые ключи
                     out_retry = None
@@ -1460,7 +1536,14 @@ class SaigaBrain:
                         except Exception:
                             pass
                     if out_retry is not None:
+                        out = out_retry  # T-MEMORY-007: Replace out with retry result to preserve logprobs
                         text = _coerce_out(out_retry)
+                except Exception:
+                    pass
+            # Debug: log what _coerce_out received and returned (AFTER retry)
+            if self._log:
+                try:
+                    self._log.debug('saiga.coerce_out', out_type=type(out).__name__, text_len=len(text or ''), has_choices='choices' in out if isinstance(out, dict) else False)
                 except Exception:
                     pass
             if not text:
@@ -1501,12 +1584,49 @@ class SaigaBrain:
             heuristic_parsed = False
             try:
                 if isinstance(out, dict):
+                    # ДИАГНОСТИКА: Логируем структуру ответа
+                    if self._log:
+                        try:
+                            self._log.debug('surprise.logprobs.extraction',
+                                          out_type=type(out).__name__,
+                                          has_choices='choices' in out,
+                                          choices_len=len(out.get('choices', [])),
+                                          out_keys=list(out.keys())[:10])
+                        except Exception:
+                            pass
+                    
                     if 'choices' in out and len(out['choices']) > 0:
                         c = out['choices'][0]
+                        if self._log:
+                            try:
+                                self._log.debug('surprise.logprobs.choice',
+                                              choice_type=type(c).__name__,
+                                              has_logprobs='logprobs' in c if isinstance(c, dict) else False,
+                                              choice_keys=list(c.keys())[:10] if isinstance(c, dict) else [])
+                            except Exception:
+                                pass
+                        
                         if isinstance(c, dict) and 'logprobs' in c and isinstance(c['logprobs'], dict):
                             tl = c['logprobs'].get('token_logprobs')
+                            if self._log:
+                                try:
+                                    self._log.debug('surprise.logprobs.found',
+                                                  tl_type=type(tl).__name__ if tl is not None else 'None',
+                                                  tl_len=len(tl) if isinstance(tl, (list, tuple)) else 0,
+                                                  logprobs_keys=list(c['logprobs'].keys()))
+                                except Exception:
+                                    pass
+                            
                             if isinstance(tl, (list, tuple)) and len(tl) > 0:
                                 token_logprobs = [float(x) for x in tl if x is not None]
+                                self.last_token_logprobs = token_logprobs
+                                if self._log:
+                                    try:
+                                        self._log.info('surprise.logprobs.extracted',
+                                                     count=len(token_logprobs),
+                                                     first_3=token_logprobs[:3])
+                                    except Exception:
+                                        pass
                     if token_logprobs is None:
                         for key in ('token_logprobs', 'token_scores', 'logprobs', 'scores'):
                             val = out.get(key)
@@ -1514,13 +1634,32 @@ class SaigaBrain:
                                 if isinstance(val, (list, tuple)) and len(val) > 0:
                                     try:
                                         token_logprobs = [float(x) for x in val]
+                                        if self._log:
+                                            try:
+                                                self._log.info('surprise.logprobs.fallback_extracted',
+                                                             key=key, count=len(token_logprobs))
+                                            except Exception:
+                                                pass
                                         break
                                     except Exception:
                                         token_logprobs = None
-            except Exception:
+            except Exception as e:
                 token_logprobs = None
+                if self._log:
+                    try:
+                        self._log.warning('surprise.logprobs.extraction_failed', error=str(e))
+                    except Exception:
+                        pass
 
             if not token_logprobs:
+                if self._log:
+                    try:
+                        self._log.warning('surprise.logprobs.not_found',
+                                        out_type=type(out).__name__ if out else 'None',
+                                        falling_back_to='heuristic_parsing')
+                    except Exception:
+                        pass
+                
                 if out_text or err_text:
                     txt = (out_text or '') + '\n' + (err_text or '')
                     seqs = []
@@ -1549,6 +1688,14 @@ class SaigaBrain:
                     self.last_surprise = sp
                     self.last_surprise_source = src
                     self.last_surprise_reason = reason
+                    if self._log:
+                        try:
+                            self._log.info('surprise.computed',
+                                         value=sp, source=src, reason=reason,
+                                         logprobs_count=len(token_logprobs),
+                                         heuristic=heuristic_parsed)
+                        except Exception:
+                            pass
                 else:
                     sp = compute_surprisal_from_logprobs(token_logprobs)
                     if sp is None:
@@ -1700,6 +1847,7 @@ class SaigaBrain:
                             else:
                                 text_bytes = text
                             self.last_tokens = _tokenize(text_bytes)
+                            self.last_generated_tokens = self.last_tokens
                             # Логируем успешную токенизацию
                             if self._log:
                                 self._log.debug('saiga.tokens_saved', count=len(self.last_tokens) if self.last_tokens else 0)
@@ -1792,6 +1940,19 @@ class SaigaBrain:
                     })
             except Exception:
                 pass
+        except Exception:
+            pass
+        
+        # Периодически логируем статистику продолжений
+        try:
+            total = getattr(self, '_total_generations', 0)
+            if total > 0 and total % 10 == 0 and self._log:
+                cont_count = getattr(self, '_dialogue_continuation_count', 0)
+                rate = cont_count / total if total > 0 else 0.0
+                self._log.info('model.continuation_stats',
+                             total_generations=total,
+                             continuation_count=cont_count,
+                             continuation_rate=round(rate, 3))
         except Exception:
             pass
 

@@ -16,7 +16,7 @@ Module: `src/core/feature_flags.py`
 | metrics_unified_csv() | ONT_METRICS_UNIFIED_CSV | bool | false | Дополнительно писать CSV версию unified metrics |
 | gen_mapping_v2() | ONT_GEN_MAPPING_V2 | bool | false | Использовать mapping v2 (sigmoid) вместо baseline v1 |
 | surprise_port_enabled() | ONT_SURPRISE_PORT_ENABLED | bool | false | Активировать SurprisePort (будущий порт) |
-| enable_semantic_emb() | ONT_ENABLE_SEMANTIC_EMB | bool | true | Мастер-флаг semantic path (алиас к параметрам) |
+| enable_semantic_emb() | ONT_ENABLE_SEMANTIC_EMB | bool | true | Мастер-флаг semantic embedding path (T-P4-040) |
 
 ## Usage Example
 ```python
@@ -43,6 +43,48 @@ assert ff.gen_mapping_v2() is True
 ## Testing Strategy
 - `tests/test_feature_flags.py` (baseline) проверяет on/off + invalidate().
 - При добавлении критичных флагов — smoke сценарий запуска системы с каждым состоянием.
+
+## Semantic Embedding Flag (T-P4-040)
+
+The `enable_semantic_emb()` flag provides centralized control over the semantic embedding path in novelty computation.
+
+### Behavior
+- **When enabled (default)**: Semantic path is available if SentenceTransformer or EmbeddingProvider is installed
+- **When disabled**: Semantic path is completely bypassed, fallback chain starts with TF-IDF
+
+### Fallback Chain (T-P4-040)
+With the semantic flag enabled, the novelty computation follows this fallback chain:
+1. **Semantic** (SentenceTransformer or EmbeddingProvider) - if available and enabled
+2. **TF-IDF** - if semantic fails or is unavailable
+3. **Provider** - alternative embedding provider (if configured)
+4. **0.0** - if all paths fail
+
+Each fallback step is logged with reason:
+```
+event: novelty.fallback
+from_path: semantic
+to_path: tfidf
+reason: semantic_error: RuntimeError
+```
+
+### Usage
+```python
+from src.core import feature_flags as ff
+
+# Check if semantic path is enabled
+if ff.enable_semantic_emb():
+    # Semantic path will be attempted
+    pass
+```
+
+### Testing
+Set `ONT_ENABLE_SEMANTIC_EMB=0` to disable semantic path:
+```bash
+export ONT_ENABLE_SEMANTIC_EMB=0
+python run_ontogen.py
+```
+
+Tests: `tests/test_semantic_fallback.py`
 
 ## Roadmap
 Planned additions (pending tasks):

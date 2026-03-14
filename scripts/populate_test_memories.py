@@ -20,7 +20,7 @@ def add_test_memories():
         from core.embedding_providers import HashEmbeddingProvider
         
         # Инициализируем память
-        emb_provider = HashEmbeddingProvider(size=32)
+        emb_provider = HashEmbeddingProvider(size=384)
         memory = Memory(embedding_provider=emb_provider)
         
         # Получение текущего состояния и синхронизация

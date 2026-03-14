@@ -38,6 +38,18 @@ try:  # мягкий импорт порта для ранней фазы без
     from .ports import EmbeddingProvider  # type: ignore
 except Exception:  # pragma: no cover
     EmbeddingProvider = Any  # type: ignore
+
+# T-NATURAL-002: Adaptive novelty threshold
+try:
+    from .adaptive_novelty_threshold import calculate_adaptive_threshold  # type: ignore
+except Exception:
+    calculate_adaptive_threshold = None  # type: ignore
+
+# T-NATURAL-003: Memory decay system
+try:
+    from .memory_decay import MemoryDecayTracker  # type: ignore
+except Exception:
+    MemoryDecayTracker = None  # type: ignore
 try:
     from sklearn.feature_extraction.text import TfidfVectorizer as _TfidfVectorizer  # type: ignore
     from sklearn.metrics.pairwise import cosine_similarity as _cosine_similarity  # type: ignore
@@ -65,7 +77,7 @@ class Memory:
     последних воспоминаний и очистку коллекции.
     """
 
-    def __init__(self, collection_name: str = 'ontogen_experiences', path: Optional[str] = None, *, embedding_provider: Optional[Any] = None):
+    def __init__(self, collection_name: str = 'ontogen_experiences', path: Optional[str] = None, *, embedding_provider: Optional[Any] = None, creations_collection_name: str = 'ontogen_creations'):
         # Internal init message -> structured logging (Task 79)
         try:
             from .logging_bootstrap import get_logger  # local import to avoid circulars during early bootstrap
@@ -82,8 +94,15 @@ class Memory:
             name=collection_name,
             metadata={'description': 'Память Онтогена'}
         )
+        # T-P4-047: Separate collection for creative outputs
+        self.creations_collection = self.client.get_or_create_collection(
+            name=creations_collection_name,
+            metadata={'description': 'Творческие создания Онтогена'}
+        )
         # Порт EmbeddingProvider (Task 41). Может быть None – тогда сохраняем прежнюю семантику (эмбеддинги опциональны).
         self._embedding_provider = embedding_provider
+        # T-P4-047: Creative outputs counter
+        self.creations_count = 0
         # Local fallback corpus: хранит документы, которые не удалось записать в Chroma (например, из-за dim mismatch)
         # Используется только для TF-IDF новизны / тестов, не для persist retrieval.
         self._local_corpus = []  # list[dict]
@@ -148,6 +167,20 @@ class Memory:
                 self._tfidf_eager_started = True
         except Exception:
             logger.debug('TF-IDF eager build start failed', exc_info=True)
+        
+        # T-NATURAL-003: Memory decay tracker initialization
+        self.decay_tracker = None
+        try:
+            if MemoryDecayTracker is not None and getattr(config, 'ONT_MEMORY_DECAY_ENABLE', False):
+                half_life = float(getattr(config, 'MEMORY_DECAY_HALF_LIFE_DAYS', 7.0))
+                self.decay_tracker = MemoryDecayTracker(half_life_days=half_life)
+                try:
+                    from .logging_bootstrap import get_logger
+                    get_logger().info('memory.decay.enabled', half_life_days=half_life)
+                except Exception:
+                    logger.info('Memory decay enabled: half_life=%.1f days', half_life)
+        except Exception:
+            logger.debug('Memory decay init failed', exc_info=True)
 
         # --- Health snapshot & structured log (Task 11) ---
         try:
@@ -342,6 +375,16 @@ class Memory:
                                 threshold = float(getattr(_cfg, 'MEMORY_STORE_MIN_NOVELTY', MEMORY_STORE_MIN_NOVELTY))
                             except Exception:
                                 threshold = float(MEMORY_STORE_MIN_NOVELTY)
+                            
+                            # T-NATURAL-002: Apply adaptive threshold based on emotional state
+                            try:
+                                if calculate_adaptive_threshold is not None and 'internal_state' in kwargs:
+                                    internal_state = kwargs.get('internal_state')
+                                    if internal_state and isinstance(internal_state, dict):
+                                        threshold = calculate_adaptive_threshold(threshold, internal_state)
+                            except Exception:
+                                pass
+                            
                             if nov < threshold:
                                 skip_reason = f'low_novelty:{nov:.4f}'
                 except Exception:
@@ -2179,6 +2222,12 @@ class Memory:
     def get_novelty(self, query_text: str, prefer: str = 'auto', n_results: int = 3) -> float:
         """Unified novelty interface (semantic / provider / TF-IDF) с мягким деградирующим fallback.
 
+        T-P4-040: Enhanced fallback chain with centralized semantic flag control.
+        
+        Fallback chain (T-P4-040):
+            semantic → TF-IDF → provider → 0.0
+            Each step logs reason for fallback.
+
         Порядок и логика:
             1. Если `prefer == 'semantic'` и доступен semantic путь (SentenceTransformer либо EmbeddingProvider), возвращаем semantic/provider novelty; при недоступности — fallback к TF-IDF (если включён) иначе 0.0.
             2. Если `prefer == 'tfidf'` — возвращаем TF-IDФ novelty если флаг ONT_MEMORY_TFIDF_ENABLED=1 и индекс доступен, иначе 0.0.
@@ -2189,6 +2238,7 @@ class Memory:
             4. При отсутствии вообще каких‑либо документов возвращается 1.0 (первая запись всегда максимально новая — стимулирует сохранение).
         
         Флаги и параметры окружения:
+            - ONT_ENABLE_SEMANTIC_EMB (feature_flags.enable_semantic_emb()) — мастер‑флаг semantic пути (T-P4-040).
             - ONT_MEMORY_TFIDF_ENABLED (config.MEMORY_TFIDF_ENABLED) — мастер‑флаг TF-IDF пути.
             - ONT_MEMORY_TFIDF_BACKGROUND_REBUILD — фоновые перестройки индекса.
             - ONT_MEMORY_TFIDF_EAGER_BUILD — ранняя (eager) перестройка при старте.
@@ -2205,6 +2255,13 @@ class Memory:
             - Semantic путь может быть тяжёлым (модель + encode); TF-IDF лёгкий и всегда предпочтителен как базовый.
             - При выключенном TF-IDF флаге и отсутствии semantic провайдера результат может быть 0.0 даже при наличии данных.
         """
+        # T-P4-040: Check centralized semantic embedding master switch
+        try:
+            from .feature_flags import enable_semantic_emb
+            semantic_enabled = enable_semantic_emb()
+        except Exception:
+            semantic_enabled = True  # fallback to enabled for backward compatibility
+        
         try:
             import config as _cfg
             alpha = float(getattr(_cfg, 'SEMANTIC_NOVELTY_ALPHA', 0.6))
@@ -2229,20 +2286,31 @@ class Memory:
                 total_docs = 0
         except Exception:
             total_docs = 0
-        provider_ok = self._embedding_provider is not None
+        
+        # T-P4-040: Apply master switch to semantic path availability
+        provider_ok = semantic_enabled and (self._embedding_provider is not None)
         # semantic_ok расширено: если установлен EmbeddingProvider ИЛИ доступна SentenceTransformer,
         # ИЛИ тестово/локально monkeypatch-нут метод compute_semantic_novelty на уровне экземпляра
         # (присутствует в self.__dict__), считаем semantic путь доступным.
         # Это нужно для теста test_novelty_blend_formula, который подменяет метод даже когда
         # sentence_transformers не установлены.
-        semantic_ok = ((SentenceTransformer is not None and cosine_similarity is not None) or provider_ok)
+        # T-P4-040: Respect master switch
+        semantic_ok = semantic_enabled and ((SentenceTransformer is not None and cosine_similarity is not None) or provider_ok)
         try:
-            if not semantic_ok and 'compute_semantic_novelty' in self.__dict__:
+            if semantic_enabled and not semantic_ok and 'compute_semantic_novelty' in self.__dict__:
                 _meth = getattr(self, 'compute_semantic_novelty', None)
                 if callable(_meth):  # instance-level override via monkeypatch
                     semantic_ok = True
         except Exception:
             pass
+        
+        # T-P4-040: Log if semantic path is disabled by master switch
+        if not semantic_enabled and (SentenceTransformer is not None or self._embedding_provider is not None):
+            try:
+                from .logging_bootstrap import get_logger as _glog
+                _glog().debug('novelty.path.disabled', path='semantic', reason='master_switch_off')
+            except Exception:
+                pass
         # If нет ни одного реального документа — считаем новизну максимальной.
         # В некоторых окружениях Chroma возвращает 1 «служебный» документ, из-за чего total_docs==1,
         # но наш счётчик memory_count (увеличивается только при успешных add_memory) остаётся 0.
@@ -2291,23 +2359,52 @@ class Memory:
         except Exception:
             pass
         if prefer == 'semantic':
+            # T-P4-040: Enhanced fallback chain for prefer='semantic'
+            _val = None
+            _src = None
+            _fallback_reason = None
+            
             if semantic_ok:
-                if provider_ok:
-                    _val = self.compute_provider_novelty(query_text, n_results=n_results)
-                    _src = 'provider'
-                else:
-                    _val = self.compute_semantic_novelty(query_text, n_results=n_results)
-                    _src = 'semantic'
+                try:
+                    if provider_ok:
+                        _val = self.compute_provider_novelty(query_text, n_results=n_results)
+                        _src = 'provider'
+                    else:
+                        _val = self.compute_semantic_novelty(query_text, n_results=n_results)
+                        _src = 'semantic'
+                except Exception as e:
+                    _val = None
+                    _fallback_reason = f'semantic_error: {type(e).__name__}'
             else:
-                from config import MEMORY_TFIDF_ENABLED as _TFIDF_EN
-                _val = self.compute_tfidf_novelty(query_text, n_results=n_results) if _TFIDF_EN else 0.0
-                _src = 'tfidf'
+                _fallback_reason = 'semantic_unavailable' if semantic_enabled else 'semantic_disabled'
+            
+            # Fallback to TF-IDF if semantic failed
+            if _val is None:
+                try:
+                    from config import MEMORY_TFIDF_ENABLED as _TFIDF_EN
+                    if _TFIDF_EN:
+                        _val = self.compute_tfidf_novelty(query_text, n_results=n_results)
+                        _src = 'tfidf'
+                        # T-P4-040: Log fallback
+                        try:
+                            from .logging_bootstrap import get_logger as _glog
+                            _glog().info('novelty.fallback', from_path='semantic', to_path='tfidf', reason=_fallback_reason or 'unknown')
+                        except Exception:
+                            pass
+                    else:
+                        _val = 0.0
+                        _src = 'none'
+                        _fallback_reason = 'tfidf_disabled'
+                except Exception:
+                    _val = 0.0
+                    _src = 'none'
+            
             try:
                 from .logging_bootstrap import get_logger as _glog
                 _glog().log_metric_row({  # type: ignore[attr-defined]
                     'event': 'metrics.novelty',
                     'value': float(max(0.0, min(1.0, _val))),
-                    'source': _src
+                    'source': _src or 'none'
                 })
             except Exception:
                 pass
@@ -2329,6 +2426,8 @@ class Memory:
         sem_score = None
         sem_kind = None  # 'semantic' | 'provider'
         tfidf_score = None
+        sem_error = None  # T-P4-040: Track semantic errors for fallback logging
+        
         # Для edge_one (alpha >=1 до нормализации) ожидаем, что auto ведёт себя как чисто semantic
         # даже если документов меньше порога min_docs (тест test_alpha_exact_one_prefers_semantic).
         if semantic_ok and ((total_docs >= min_docs and not edge_zero) or edge_one):
@@ -2339,12 +2438,25 @@ class Memory:
                 else:
                     sem_score = self.compute_semantic_novelty(query_text, n_results=n_results)
                     sem_kind = 'semantic'
-            except Exception:
+            except Exception as e:
                 sem_score = None
+                sem_error = f'{type(e).__name__}'  # T-P4-040: Capture error type
+        
+        # T-P4-040: Try TF-IDF path
         try:
-            tfidf_score = self.compute_tfidf_novelty(query_text, n_results=n_results)
+            from config import MEMORY_TFIDF_ENABLED as _TFIDF_EN
+            if _TFIDF_EN:
+                tfidf_score = self.compute_tfidf_novelty(query_text, n_results=n_results)
         except Exception:
             tfidf_score = None
+        
+        # T-P4-040: Log fallback if semantic was attempted but failed and TF-IDF succeeded
+        if sem_error and tfidf_score is not None and semantic_ok:
+            try:
+                from .logging_bootstrap import get_logger as _glog
+                _glog().info('novelty.fallback', from_path='semantic', to_path='tfidf', reason=f'semantic_error: {sem_error}')
+            except Exception:
+                pass
         # decision / optional blend
         if edge_zero:
             val = tfidf_score if tfidf_score is not None else (sem_score or 0.0)
@@ -2630,7 +2742,24 @@ class Memory:
                 results = self.collection.get()
             
             normalized = self._normalize_results(results)
+            
+            # T-NATURAL-003: Record memory access for decay tracking
+            try:
+                if self.decay_tracker is not None:
+                    for mem in normalized:
+                        mem_id = mem.get('id')
+                        if mem_id:
+                            self.decay_tracker.record_access(mem_id)
+            except Exception:
+                pass
+            
             logger.info(f"DEBUG: Returning {len(normalized)} normalized results")
+            
+            # DEBUG: Log retrieved memory content
+            for i, mem in enumerate(normalized):
+                text_preview = (mem.get('text') or '')[:100]
+                logger.info(f"DEBUG: Memory {i}: id={mem.get('id')}, text_preview={text_preview}")
+            
             return normalized
         except Exception as e:
             logger.exception('Ошибка retrieve_memories')
@@ -2679,6 +2808,56 @@ class Memory:
             logger.exception('Ошибка get_recent_memories')
             return []
 
+    def cleanup_forgotten_memories(self, threshold: float = 0.1) -> dict:
+        """T-NATURAL-003: Periodic cleanup of forgotten memories.
+        
+        Args:
+            threshold: Retention threshold below which memories are forgotten
+            
+        Returns:
+            dict with cleanup stats: {'checked': int, 'forgotten': int, 'retained': int}
+        """
+        if self.decay_tracker is None:
+            return {'checked': 0, 'forgotten': 0, 'retained': 0}
+        
+        try:
+            all_mem = self.collection.get()
+            ids = all_mem.get('ids') or []
+            if ids and isinstance(ids[0], list):
+                ids = ids[0]
+            metas = all_mem.get('metadatas') or []
+            if metas and isinstance(metas[0], list):
+                metas = metas[0]
+            
+            forgotten_ids = []
+            for i, mem_id in enumerate(ids):
+                importance = 0.5
+                try:
+                    if i < len(metas) and metas[i]:
+                        importance = float(metas[i].get('importance', 0.5))
+                except Exception:
+                    pass
+                
+                if self.decay_tracker.should_forget(mem_id, importance, threshold):
+                    forgotten_ids.append(mem_id)
+            
+            stats = {
+                'checked': len(ids),
+                'forgotten': len(forgotten_ids),
+                'retained': len(ids) - len(forgotten_ids)
+            }
+            
+            try:
+                from .logging_bootstrap import get_logger
+                get_logger().info('memory.decay.cleanup', **stats)
+            except Exception:
+                logger.info('Memory decay cleanup: %s', stats)
+            
+            return stats
+        except Exception:
+            logger.exception('cleanup_forgotten_memories failed')
+            return {'checked': 0, 'forgotten': 0, 'retained': 0}
+    
     def clear_memory(self) -> None:
         try:
             # Удаляем коллекцию и создаём её заново
@@ -2958,3 +3137,137 @@ class Memory:
         except Exception:
             pass
         return snapshot
+
+    # --- T-P4-047: Creative Output Storage ---
+    def store_creation(self, text: str, originality_score: float, style_signature: str = '') -> str:
+        """Сохраняет творческое создание в отдельную коллекцию."""
+        try:
+            text = _sanitize_text(text)
+            if not text:
+                return ''
+            if not style_signature and TfidfVectorizer is not None:
+                try:
+                    import hashlib
+                    vec = TfidfVectorizer(max_features=10, ngram_range=(1,1))
+                    mat = vec.fit_transform([text])
+                    features = vec.get_feature_names_out()
+                    scores = mat.toarray()[0]
+                    top_indices = scores.argsort()[-3:][::-1]
+                    top_terms = [features[i] for i in top_indices if i < len(features)]
+                    style_str = '_'.join(top_terms[:3])
+                    style_signature = hashlib.sha1(style_str.encode('utf-8')).hexdigest()[:12]
+                except Exception:
+                    style_signature = ''
+            creation_id = str(uuid.uuid4())
+            metadata = {
+                'type': 'creation',
+                'created_at': datetime.now().isoformat(),
+                'originality_score': float(originality_score),
+                'style_signature': style_signature
+            }
+            self.creations_collection.add(
+                documents=[text],
+                metadatas=[metadata],
+                ids=[creation_id]
+            )
+            self.creations_count += 1
+            try:
+                from .logging_bootstrap import get_logger
+                get_logger().info('creative.output.stored', 
+                                id=creation_id,
+                                originality=round(originality_score, 4),
+                                style=style_signature[:20])
+            except Exception:
+                pass
+            return creation_id
+        except Exception:
+            logger.exception('store_creation failed')
+            return ''
+
+    def retrieve_creations(self, n_results: int = 10) -> list:
+        """Возвращает последние творческие создания."""
+        try:
+            results = self.creations_collection.get()
+            norms = self._normalize_results(results)
+            for m in norms:
+                try:
+                    m['_ts'] = datetime.fromisoformat(m['metadata']['created_at'])
+                except Exception:
+                    m['_ts'] = datetime.min
+            norms.sort(key=lambda x: x['_ts'], reverse=True)
+            return norms[:n_results]
+        except Exception:
+            logger.exception('retrieve_creations failed')
+            return []
+
+    def compute_originality(self, text: str) -> float:
+        """Вычисляет оригинальность относительно всех созданий."""
+        try:
+            results = self.creations_collection.get()
+            if not results or not results.get('documents'):
+                return 1.0
+            docs = results.get('documents', [])
+            if docs and isinstance(docs[0], list):
+                docs = docs[0]
+            if not docs:
+                return 1.0
+            if TfidfVectorizer is None or cosine_similarity is None:
+                return 0.5
+            vec = TfidfVectorizer(max_features=1024, ngram_range=(1,2))
+            all_texts = docs + [text]
+            mat = vec.fit_transform(all_texts)
+            query_vec = mat[-1:]
+            corpus_mat = mat[:-1]
+            sims = cosine_similarity(query_vec, corpus_mat)[0]
+            if sims.size == 0:
+                return 1.0
+            max_sim = float(sims.max())
+            originality = 1.0 - max_sim
+            try:
+                from .logging_bootstrap import get_logger
+                get_logger().info('creative.originality.computed',
+                                value=round(originality, 4),
+                                max_similarity=round(max_sim, 4))
+            except Exception:
+                pass
+            return max(0.0, min(1.0, originality))
+        except Exception:
+            logger.exception('compute_originality failed')
+            return 0.5
+
+    def get_style_evolution(self) -> list:
+        """T-P4-048: Возвращает эволюцию стиля творческих созданий.
+        
+        Returns:
+            List[Tuple[float, str]]: [(timestamp, style_signature), ...]
+        """
+        try:
+            results = self.creations_collection.get()
+            if not results or not results.get('metadatas'):
+                return []
+            metas = results.get('metadatas', [])
+            if metas and isinstance(metas[0], list):
+                metas = metas[0]
+            evolution = []
+            for meta in metas:
+                try:
+                    ts_str = meta.get('created_at')
+                    style = meta.get('style_signature', '')
+                    if ts_str:
+                        ts = datetime.fromisoformat(ts_str).timestamp()
+                        evolution.append((ts, style))
+                except Exception:
+                    continue
+            evolution.sort(key=lambda x: x[0])
+            if len(evolution) >= 10 and len(evolution) % 10 == 0:
+                try:
+                    from .logging_bootstrap import get_logger
+                    get_logger().info('creative.style.evolution',
+                                    total_creations=len(evolution),
+                                    unique_styles=len(set(s for _, s in evolution)))
+                except Exception:
+                    pass
+            return evolution
+        except Exception:
+            logger.exception('get_style_evolution failed')
+            return []

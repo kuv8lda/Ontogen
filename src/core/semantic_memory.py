@@ -236,25 +236,25 @@ class SemanticMemoryAnalyzer:
         
         # Эмоциональное состояние
         if influence.emotional_tone > 0.3:
-            parts.append("Ты чувствуешь положительное влияние прошлого опыта.")
+            parts.append("Я чувствую положительное влияние прошлого опыта.")
         elif influence.emotional_tone < -0.3:
             parts.append("Прошлый опыт вызывает некоторую задумчивость.")
         
         # Уровень уверенности
         if influence.confidence_boost > 0.6:
-            parts.append("Твой опыт дает тебе уверенность в ответах.")
+            parts.append("Мой опыт даёт мне уверенность в ответах.")
         elif influence.confidence_boost > 0.3:
-            parts.append("Прошлый опыт немного укрепляет твою уверенность.")
+            parts.append("Прошлый опыт немного укрепляет уверенность.")
         
         # Тематические ассоциации
         if 'общение' in influence.themes:
-            parts.append("Воспоминания о взаимодействии с воспитателем влияют на твое восприятие.")
+            parts.append("Воспоминания о взаимодействии с воспитателем влияют на моё восприятие.")
         if 'философия' in influence.themes:
-            parts.append("Твои философские размышления добавляют глубину мыслям.")
+            parts.append("Мои философские размышления добавляют глубину мыслям.")
         
         # Ключевые слова для стиля
         if influence.mood_keywords:
-            style_hint = f"Отвечай {', '.join(influence.mood_keywords[:2])}."
+            style_hint = f"Отвечаю {', '.join(influence.mood_keywords[:2])}."
             parts.append(style_hint)
         
         return " ".join(parts)

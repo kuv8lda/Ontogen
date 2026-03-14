@@ -8,7 +8,7 @@ MEMORY_DB_PATH = os.getenv('ONT_MEMORY_DB', os.path.join(os.path.dirname(__file_
 DEBUG = os.getenv('ONT_DEBUG', '0') in ('1', 'true', 'True')
 
 # По умолчанию запускать Онтогена в безопасном режиме (ожидает подтверждение воспитателя)
-START_IN_SAFE = os.getenv('ONT_START_IN_SAFE', '1') in ('1', 'true', 'True')
+START_IN_SAFE = os.getenv('ONT_START_IN_SAFE', '0') in ('1', 'true', 'True')
 
 # === НОВЫЕ НАСТРОЙКИ ДЛЯ ЕСТЕСТВЕННОСТИ ОНТОГЕНА ===
 
@@ -84,7 +84,8 @@ USE_HF_SENTIMENT = os.getenv('ONT_USE_HF_SENTIMENT', '0') in ('1', 'true', 'True
 # Name of sentiment model for transformers pipeline. Keep small model by default.
 SENTIMENT_MODEL = os.getenv('ONT_SENTIMENT_MODEL', 'distilbert-base-uncased-finetuned-sst-2-english')
 # Internal state decay rates
-EMOTION_DECAY_FAST = float(os.getenv('ONT_EMOTION_DECAY_FAST', '0.95'))  # applied each step to arousal
+# T-MEMORY-004: Arousal floor fix - slower decay, higher minimum
+EMOTION_DECAY_FAST = float(os.getenv('ONT_EMOTION_DECAY_FAST', '0.98'))  # applied each step to arousal (was 0.95)
 MOOD_DECAY_SLOW = float(os.getenv('ONT_MOOD_DECAY_SLOW', '0.995'))  # applied to mood/valence long-term
 
 # --- Multilayer decay (experimental) ---
@@ -345,4 +346,48 @@ MEMORY_TFIDF_WATCHDOG_POLL_SEC = float(os.getenv('ONT_MEMORY_TFIDF_WATCHDOG_POLL
 # --- Memory Resource Guard (T-P1-019) ---
 # Порог product(docs × features) для TF-IDF матрицы, при превышении логируется рекомендация trim.
 MEMORY_TFIDF_TRIM_THRESHOLD = int(os.getenv('ONT_MEMORY_TFIDF_TRIM_THRESHOLD', '1000000'))
+
+# --- Creative Autonomy (T-P4-046) ---
+# Кулдаун (шаги) после срабатывания творческого импульса
+CREATIVE_IMPULSE_COOLDOWN_RESET = int(os.getenv('ONT_CREATIVE_IMPULSE_COOLDOWN_RESET', '20'))
+
+# --- Internal World (T-P4-049) ---
+# Включить Internal World (траектория в семантическом пространстве)
+INTERNAL_WORLD_ENABLE = os.getenv('ONT_INTERNAL_WORLD_ENABLE', '0') in ('1', 'true', 'True')
+# Количество точек для фиксации PCA компонент (после этого координаты стабильны)
+INTERNAL_WORLD_PCA_FIX_AT = int(os.getenv('ONT_INTERNAL_WORLD_PCA_FIX_AT', '50'))
+# Путь к логу Internal World (JSONL)
+INTERNAL_WORLD_LOG_PATH = os.getenv('ONT_INTERNAL_WORLD_LOG_PATH', 'logs/internal_world.jsonl')
+
+# --- Internal World Decay (T-P4-049 Phase 2) ---
+# Включить decay механику (зарастание путей)
+INTERNAL_WORLD_DECAY_ENABLE = os.getenv('ONT_INTERNAL_WORLD_DECAY_ENABLE', '0') in ('1', 'true', 'True')
+# Каждые N шагов запускать decay
+INTERNAL_WORLD_DECAY_EVERY = int(os.getenv('ONT_INTERNAL_WORLD_DECAY_EVERY', '10'))
+# Порог времени (секунды) после которого точка начинает зарастать
+INTERNAL_WORLD_DECAY_THRESHOLD = float(os.getenv('ONT_INTERNAL_WORLD_DECAY_THRESHOLD', '300.0'))
+# Коэффициент decay (умножается на accessibility)
+INTERNAL_WORLD_DECAY_RATE = float(os.getenv('ONT_INTERNAL_WORLD_DECAY_RATE', '0.95'))
+# Минимальный порог accessibility для фильтрации
+INTERNAL_WORLD_ACCESSIBILITY_THRESHOLD = float(os.getenv('ONT_INTERNAL_WORLD_ACCESSIBILITY_THRESHOLD', '0.3'))
+
+# --- Internal World Semantic Window (T-P4-049 Phase 3) ---
+# Базовый радиус видимости окна
+INTERNAL_WORLD_WINDOW_BASE_RADIUS = float(os.getenv('ONT_INTERNAL_WORLD_WINDOW_BASE_RADIUS', '5.0'))
+# Скорость расширения окна
+INTERNAL_WORLD_WINDOW_EXPANSION_RATE = float(os.getenv('ONT_INTERNAL_WORLD_WINDOW_EXPANSION_RATE', '0.5'))
+# Скорость сужения окна при низком arousal
+INTERNAL_WORLD_WINDOW_CONTRACTION_RATE = float(os.getenv('ONT_INTERNAL_WORLD_WINDOW_CONTRACTION_RATE', '0.08'))
+
+# --- Internal World Emergent Height (T-P4-049 Phase 5 Z-axis) ---
+# Включить эмерджентную высоту (Z-координата из семантических отношений)
+INTERNAL_WORLD_EMERGENT_HEIGHT = os.getenv('ONT_INTERNAL_WORLD_EMERGENT_HEIGHT', '0') in ('1', 'true', 'True')
+
+# --- Phase 5 Components (T-P5-057) ---
+# Включить Reality Manager (альтернативные реальности)
+REALITY_MANAGER_ENABLE = os.getenv('ONT_REALITY_MANAGER_ENABLE', '0') in ('1', 'true', 'True')
+# Включить Smooth Window Manager (плавные переходы)
+SMOOTH_WINDOW_ENABLE = os.getenv('ONT_SMOOTH_WINDOW_ENABLE', '0') in ('1', 'true', 'True')
+# Включить Climate Generator (климат и обстановка)
+CLIMATE_GENERATOR_ENABLE = os.getenv('ONT_CLIMATE_GENERATOR_ENABLE', '0') in ('1', 'true', 'True')
 

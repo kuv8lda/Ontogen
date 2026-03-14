@@ -41,7 +41,7 @@ def rebuild_memory_with_embeddings():
         # Импортируем HashEmbeddingProvider
         try:
             from src.core.embedding_providers import HashEmbeddingProvider
-            embedding_provider = HashEmbeddingProvider(size=32)
+            embedding_provider = HashEmbeddingProvider(size=384)
             print(f"Используем HashEmbeddingProvider (размерность: {embedding_provider.dimension})")
         except Exception as e:
             print(f"Не удалось импортировать HashEmbeddingProvider: {e}")

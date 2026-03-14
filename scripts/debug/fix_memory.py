@@ -80,7 +80,7 @@ def test_memory_with_proper_embeddings():
         from core.embedding_providers import HashEmbeddingProvider
         
         # Создаём провайдер эмбеддингов с размерностью 32
-        embedding_provider = HashEmbeddingProvider(size=32)
+        embedding_provider = HashEmbeddingProvider(size=384)
         logger.info("Создан HashEmbeddingProvider с размерностью 32")
         
         # Создаём память с провайдером

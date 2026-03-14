@@ -46,7 +46,6 @@ class PromptBuilder:
         if mem_truncated:
             parts.append(f"Прошлый опыт (сжат):\n{mem_truncated}\n")
         parts.append(f"Текущая ситуация:\n{observation}\n")
-        parts.append("---\nИнструкции: Сгенерируй короткий, внятный и связный ответ. Не повторяй описание ситуации.\nОтвет:")
         final = "\n".join(parts)
         try:
             logger.debug("Prompt built (len=%d)", len(final))

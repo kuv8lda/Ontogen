@@ -18,8 +18,20 @@ def mock_brain():
 	except Exception as e:
 		pytest.skip(f"MockBrainAdapter unavailable: {e}")
 
-# Mark selected integration tests (if present) as slow via collection modification.
+@pytest.fixture()
+def ontogen_system(monkeypatch, tmp_path):
+	"""Lightweight OntogenSystem fixture for unit tests."""
+	monkeypatch.setenv('ONT_MEMORY_DB', str(tmp_path / 'test_memory'))
+	monkeypatch.setenv('ONT_METRICS_UNIFIED_ENABLE', '0')
+	monkeypatch.setenv('ONT_FORCE_SAIGA', '0')
+	try:
+		from src.core.core import OntogenSystem
+		return OntogenSystem()
+	except Exception as e:
+		pytest.skip(f"OntogenSystem unavailable: {e}")
+
 def pytest_collection_modifyitems(config, items):
+	"""Mark selected integration tests as slow."""
 	slow_keywords = {"run_persistent_integration", "quick_integration_persistent"}
 	for item in items:
 		for kw in slow_keywords:
